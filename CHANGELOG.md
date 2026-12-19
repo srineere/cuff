@@ -6,11 +6,45 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project aims at [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it reaches 1.0.
 
-**The last release was `v0.3.1`.** The app now reports `versionName 0.4.0` /
-`versionCode 26`, which is what the next tag will carry. Everything below
-still sits under *Unreleased* because the entries predate the split into
-released versions; the ones dated from 23 November onwards are what 0.4.0
-adds on top of 0.3.1.
+**The latest release is `v0.5.0`** (`versionCode 27`). The entries under
+*Unreleased* below predate the split into released versions; they shipped in
+0.3.x and 0.4.0, the ones dated from 23 November onwards in 0.4.0.
+
+## [0.5.0] — 2026-12-19
+
+### Added
+
+- **A timer that buzzes the band.** Alerts › Timer, in a new "When you ask"
+  section. It counts down on the phone and rings the band at zero, until
+  stopped (up to a minute) or as three pulses, with a buzz at the start and an
+  optional one at halfway. Stop, Pause, +1 min and Cancel are on the screen
+  and in the notification, since the Air reports no taps.
+- **Find my band.** Device › Find my band. Three-pulse bursts for up to three
+  minutes, with a Bluetooth signal read between each, shown as close/near/far,
+  warmer/colder and the last half minute of readings. Out of reach, it says
+  when the band was last seen.
+- A debug-only probe (`BandProbeReceiver`) that sweeps the band's resources
+  and every one-byte `/settings` selector, for checking what a firmware
+  update changed.
+
+### Changed
+
+- **The battery is Low or Good.** Firmware 67.20001.254.14 answers 4.01
+  Unauthorized to every read, the battery included. Cuff now shows Low while
+  Google Health's low-battery notification stands and Good otherwise, on the
+  Device tab and the widgets.
+- **The band widget leads with the last buzz**, with state and battery small
+  on one line above it, and fits a 4×2 cell, in a stack too.
+
+### Fixed
+
+- **Signal strength showed nothing after the firmware update.** It was only
+  read after a successful battery read; it is now read regardless.
+- **Widgets went black**, overnight and after a theme change. They now have a
+  placeholder layout and redraw on unlock (at most every 15 minutes) and when
+  the phone switches between day and night.
+- **Timer alarms arriving tens of seconds late** without the exact-alarm
+  right: a foreground service keeps the timer's own clock while it runs.
 
 ## [Unreleased]
 

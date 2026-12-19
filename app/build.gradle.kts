@@ -42,8 +42,8 @@ android {
         applicationId = "com.srineere.cuff"
         minSdk = 28
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.4.0"
+        versionCode = 27
+        versionName = "0.5.0"
 
         // The transport ships prebuilt .so files for three ABIs and is only
         // tested on arm64 -- upstream says so and so does our README. Packing

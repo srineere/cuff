@@ -86,6 +86,24 @@ holds the band's one session while it runs.
   latency and error code — and with no names and no message text, which is
   asserted by a test.
 
+### On the band
+
+- **A timer that buzzes your wrist** (Alerts › Timer). It counts down on the
+  phone and rings the band at zero, until you stop it or for up to a minute,
+  or as three pulses. It buzzes once when it starts and, if you like, once at
+  halfway. The band cannot be tapped, so Stop is on the screen and in the
+  notification. To land on time it opens the connection a minute ahead and the
+  ring's session a few seconds ahead, and a foreground service keeps the clock
+  while it runs: measured, the first pulse came 30 ms after zero.
+- **Find my band** (Device › Find my band). Buzzes the band in short bursts
+  for up to three minutes, reading the Bluetooth signal between them, so the
+  screen can say close or far and warmer or colder. Out of reach it says when
+  the band was last seen.
+- **Battery as Low or Good.** Firmware 67.20001.254 stopped answering the
+  battery read, and there is no other route to a percentage. Google Health
+  still posts a low-battery notification, so Cuff shows Low while it stands
+  and Good otherwise.
+
 ### The Health tab — off unless you want it
 
 **This half is opt-in, and a fresh install starts without it.** The relay is
@@ -150,7 +168,7 @@ Thirty-one designs in four families, in five cell sizes (2×1, 2×2, 4×1, 4×2,
 | Family | What it is |
 | --- | --- |
 | Your tiles | The Health tab's own cards, one per kind |
-| The band | What no health app can show: state, charge, relaying, buzzes today |
+| The band | What no health app can show: the last buzz, state, battery (Low/Good), buzzes today |
 | Drawn round | Arcs that close, and dials with the figure inside |
 | Type alone | No card, straight on the wallpaper, coloured from the wallpaper's own hint |
 
@@ -266,8 +284,8 @@ they fall back to the debug key** and must not be distributed.
 ## Releases
 
 Tagged `v<versionName>`, matching `versionName` in
-[`app/build.gradle.kts`](app/build.gradle.kts), currently **0.3.0** at
-`versionCode` 24. The scheme is semantic in shape and pre-1.0 in meaning: the
+[`app/build.gradle.kts`](app/build.gradle.kts), currently **0.5.0** at
+`versionCode` 27. The scheme is semantic in shape and pre-1.0 in meaning: the
 minor number moves when a tab, a screen or the stored config's schema changes,
 the patch number for fixes, and nothing is promised to be stable until 1.0.
 `versionCode` increments monotonically and is never reused.
