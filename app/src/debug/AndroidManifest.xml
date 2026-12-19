@@ -1,7 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Debug builds add nothing to the release manifest. The INTERNET
-         permission that used to live here was for the Flutter tool's hot
-         reload, and nothing in the native app has ever needed it: this app
-         makes no network calls in any build type, which is a claim worth
-         keeping true in the manifest rather than only in the README. -->
+    <!-- Debug builds add nothing to the release manifest but this: a probe
+         the computer can start over adb, for checking what a new band
+         firmware answers. Guarded by DUMP, which the adb shell holds and no
+         installed app can. No INTERNET permission in any build type: this
+         app makes no network calls, a claim worth keeping true here. -->
+    <application>
+        <receiver
+            android:name="com.srineere.airbridge.BandProbeReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
 </manifest>

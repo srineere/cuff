@@ -58,6 +58,12 @@ internal fun VibrationScreen(target: VibrationTarget, onBack: () -> Unit) {
             // A repeat has nothing to stop it unless a call is still ringing,
             // so it is only offered where a call is what is being described.
             .filter { it != RelayPattern.RING || callsOnly }
+            // Not for the default every app starts from. The store refuses a
+            // silent default -- an app switched on to buzz and then buzzing
+            // never would be a switch that lies -- so offering it here was a
+            // row that threw when tapped. Silencing one app's messages while
+            // its calls still ring is on that app's own Notifications row.
+            .filter { it != RelayPattern.SILENT || target != VibrationTarget.Default }
             .forEach { pattern ->
                 PatternRow(
                     pattern = pattern,
@@ -71,6 +77,17 @@ internal fun VibrationScreen(target: VibrationTarget, onBack: () -> Unit) {
                     },
                 )
             }
+
+        if (target == VibrationTarget.Default) {
+            Text(
+                "To silence one app's messages but keep its calls, open that app " +
+                    "under Apps and set Notifications to Silent. To stop an app " +
+                    "altogether, switch it off.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+            )
+        }
 
         AnimatedVisibility(visible = current.pattern == RelayPattern.RING) {
             Column {

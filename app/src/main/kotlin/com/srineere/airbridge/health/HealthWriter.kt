@@ -9,6 +9,8 @@ import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Mass
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 
 /** Which meal an entry belongs to, in Health Connect's own terms. */
@@ -90,28 +92,12 @@ object HealthWriter {
                 "CUFF is not allowed to write food yet. Allow it in Health Connect.",
             )
         }
-        val (start, end) = span(at, zone)
-        val offset = zone.rules.getOffset(start)
         // Built inside the catch. A record constructor that rejects its own
         // arguments is a refusal like any other, and letting one reach the
         // top of the main thread took the whole app down the first time
         // anybody pressed Save.
         val record = runCatching {
-            NutritionRecord(
-                startTime = start,
-                startZoneOffset = offset,
-                endTime = end,
-                endZoneOffset = offset,
-                energy = kcal?.let { Energy.kilocalories(it) },
-                protein = protein?.let { Mass.grams(it) },
-                totalCarbohydrate = carbs?.let { Mass.grams(it) },
-                totalFat = fat?.let { Mass.grams(it) },
-                mealType = meal.type,
-                name = name.trim().takeIf { it.isNotEmpty() },
-                // Typed here, by hand, and the record says so: a reader can tell
-                // this apart from something a scale or a band measured.
-                metadata = Metadata.manualEntry(),
-            )
+            record(name, kcal, protein, carbs, fat, meal.type, at, zone, Metadata.manualEntry())
         }.getOrElse { error ->
             Log.w("AirBridge", "Could not build food entry", error)
             return LogResult.Refused(
@@ -129,6 +115,131 @@ object HealthWriter {
                 },
             )
     }
+
+    /**
+     * Moves one of this app's entries to another time, in place.
+     *
+     * An update rather than a delete and a save: the record keeps its id, so
+     * anything that has already read it -- Google Health, an export -- sees
+     * the same meal at a new time rather than one meal vanishing and another
+     * appearing. Health Connect allows an update only to the app that wrote
+     * the record, which is why the food log offers this on Cuff's own rows
+     * and nowhere else.
+     *
+     * The record is read back first and rebuilt from what it holds, not from
+     * the row on screen. Cuff writes exactly the fields [record] takes, so
+     * the rebuild loses nothing; the meal is kept as it was, because the
+     * meal is something the person said and the clock is not a correction
+     * of it.
+     */
+    suspend fun moveFood(
+        context: Context,
+        id: String,
+        at: Instant,
+        zone: ZoneId = ZoneId.systemDefault(),
+        now: Instant = Instant.now(),
+    ): LogResult {
+        if (at.isAfter(now)) return LogResult.Refused(NOT_YET)
+        val client = HealthConnect.clientOrNull(context)
+            ?: return LogResult.Refused("Health Connect is not available on this phone.")
+        val granted = HealthConnect.granted(client)
+        if (HealthPermission.getWritePermission(NutritionRecord::class) !in granted) {
+            return LogResult.Refused(
+                "CUFF is not allowed to change food entries. Allow it in Health Connect.",
+            )
+        }
+        return runCatching {
+            val old = client.readRecord(NutritionRecord::class, id).record
+            if (old.metadata.dataOrigin.packageName != context.packageName) {
+                return LogResult.Refused(
+                    "Only the app that wrote an entry can change it, so this one " +
+                        "has to be moved from that app.",
+                )
+            }
+            val moved = record(
+                name = old.name ?: "",
+                kcal = old.energy?.inKilocalories,
+                protein = old.protein?.inGrams,
+                carbs = old.totalCarbohydrate?.inGrams,
+                fat = old.totalFat?.inGrams,
+                mealType = old.mealType,
+                at = at,
+                zone = zone,
+                metadata = Metadata.manualEntryWithId(old.metadata.id),
+            )
+            client.updateRecords(listOf(moved))
+        }.fold(
+            onSuccess = { LogResult.Saved },
+            onFailure = { error ->
+                Log.w("AirBridge", "Could not move food entry", error)
+                LogResult.Refused(
+                    "Health Connect would not move it: ${error.message ?: "no reason given"}.",
+                )
+            },
+        )
+    }
+
+    /**
+     * The one shape a food record is built in, for a save and a move alike,
+     * so the two cannot drift into writing different things.
+     */
+    private fun record(
+        name: String,
+        kcal: Double?,
+        protein: Double?,
+        carbs: Double?,
+        fat: Double?,
+        mealType: Int,
+        at: Instant,
+        zone: ZoneId,
+        metadata: Metadata,
+    ): NutritionRecord {
+        val (start, end) = span(at, zone)
+        val offset = zone.rules.getOffset(start)
+        return NutritionRecord(
+            startTime = start,
+            startZoneOffset = offset,
+            endTime = end,
+            endZoneOffset = offset,
+            energy = kcal?.let { Energy.kilocalories(it) },
+            protein = protein?.let { Mass.grams(it) },
+            totalCarbohydrate = carbs?.let { Mass.grams(it) },
+            totalFat = fat?.let { Mass.grams(it) },
+            mealType = mealType,
+            name = name.trim().takeIf { it.isNotEmpty() },
+            // Typed here, by hand, and the record says so: a reader can tell
+            // this apart from something a scale or a band measured.
+            metadata = metadata,
+        )
+    }
+
+    /**
+     * The moment a picked day and clock name, or null when that moment has
+     * not happened yet.
+     *
+     * A food log is a record of what was eaten, and an entry at eight
+     * tonight written at noon is a plan, not a record -- it would sit in
+     * today's total all afternoon. The minute itself is allowed: picking the
+     * clock as it reads now is the ordinary case, and the picker has no
+     * seconds to be ahead by.
+     *
+     * A clock that does not exist that day -- the hour skipped when the
+     * clocks go forward -- lands on the far side of the gap, which is what
+     * `atZone` does and what a person setting 02:30 that night meant.
+     */
+    fun eatenAt(
+        day: LocalDate,
+        clock: LocalTime,
+        zone: ZoneId = ZoneId.systemDefault(),
+        now: Instant = Instant.now(),
+    ): Instant? {
+        val at = day.atTime(clock).atZone(zone).toInstant()
+        val thisMinute = now.atZone(zone).withSecond(0).withNano(0).toInstant()
+        return at.takeUnless { it.isAfter(thisMinute) }
+    }
+
+    /** What a time in the future is told. */
+    const val NOT_YET = "That time has not happened yet. A food log records what was eaten."
 
     /**
      * Takes an entry back out.

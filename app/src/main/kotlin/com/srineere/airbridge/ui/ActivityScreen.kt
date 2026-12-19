@@ -242,6 +242,7 @@ private fun describeActivity(stage: String, errorCode: String?, preset: String?)
         "verified" -> shape ?: "Buzzed"
         "ring_started" -> "Started ringing"
         "ring_stopped" -> "Ring ended"
+        "call_echo" -> "Not buzzed · part of the call that just rang"
         // Says "Failed" first, then why, where the code has a traced
         // meaning. A row that reads only "Handshake timeout" tells somebody
         // what the band said; it does not tell them the buzz never arrived,

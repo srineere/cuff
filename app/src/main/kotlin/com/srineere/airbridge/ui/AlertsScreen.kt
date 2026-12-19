@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.DirectionsWalk
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,6 +30,7 @@ import java.text.NumberFormat
 import com.srineere.airbridge.RelayPattern
 import com.srineere.airbridge.CalendarRelayService
 import com.srineere.airbridge.RelayPreset
+import com.srineere.airbridge.BandTimer
 import com.srineere.airbridge.ui.theme.extras
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.health.connect.client.PermissionController
@@ -80,6 +82,24 @@ internal fun AlertsScreen(onOpen: (String) -> Unit) {
             icon = Icons.Outlined.People,
             onClick = { onOpen("people") },
         )
+        // Its own section, because it is the one buzz here that is asked
+        // for rather than let through: you set it, and the wrist answers.
+        SectionHeader("When you ask")
+        val timer by BandTimer.state(LocalContext.current).collectAsState()
+        SettingsRow(
+            title = "Timer",
+            subtitle = timer.let { t ->
+                when {
+                    t == null || t.idle -> "The band buzzes when time's up"
+                    t.ringing -> "Time's up · buzzing"
+                    t.paused -> "Paused · ${BandTimer.figure(t.leftWhenPaused)} left"
+                    else -> "Running · ends at ${BandTimer.clock(t.endsAt)}"
+                }
+            },
+            icon = Icons.Outlined.Timer,
+            onClick = { onOpen(BandTimer.ROUTE) },
+        )
+
         // Under "what gets through", because that is what these are: two
         // more things that reach the wrist, with the app rather than a
         // notification behind them.

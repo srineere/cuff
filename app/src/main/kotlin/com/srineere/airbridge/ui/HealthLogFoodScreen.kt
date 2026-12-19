@@ -1,5 +1,9 @@
 package com.srineere.airbridge.ui
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.Context
+import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.clickable
@@ -19,6 +23,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.EditNote
@@ -33,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,7 +64,11 @@ import com.srineere.airbridge.health.SavedFoods
 import com.srineere.airbridge.health.SavedFood
 import com.srineere.airbridge.ui.theme.extras
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
+import java.util.Date
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -92,6 +103,16 @@ internal fun HealthLogFoodScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     var carbs by rememberSaveable { mutableStateOf("") }
     var fat by rememberSaveable { mutableStateOf("") }
     var meal by rememberSaveable { mutableStateOf(Meal.at(LocalTime.now().hour)) }
+    // When it was eaten: days back from today, and a minute of the day.
+    // A null minute on today is "now", read at the moment Save is pressed
+    // rather than when the screen opened -- a form left open over lunch
+    // should not log lunch at the time you started typing it.
+    var back by rememberSaveable { mutableIntStateOf(0) }
+    var clock by rememberSaveable { mutableStateOf<Int?>(null) }
+    // Whether the meal was said rather than guessed. Until it is, moving
+    // the clock moves the guess with it: breakfast logged at noon for
+    // eight this morning should not arrive filed under lunch.
+    var mealSaid by rememberSaveable { mutableStateOf(false) }
     var saying by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     // Two short lists rather than one long one: the last few are for
@@ -119,6 +140,58 @@ internal fun HealthLogFoodScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val typed = number(kcal)
     val anything = typed != null || fromMacros != null
 
+    val day = LocalDate.now().minusDays(back.toLong())
+    // Null with no clock set means now; null with one set means a time that
+    // has not happened yet, which the form refuses rather than saves.
+    val at: Instant? = clock?.let { HealthWriter.eatenAt(day, LocalTime.of(it / 60, it % 60)) }
+    val ahead = clock != null && at == null
+
+    fun pickClock(then: () -> Unit = {}) {
+        val shown = clock ?: LocalTime.now().let { it.hour * 60 + it.minute }
+        TimePickerDialog(
+            context,
+            { _, hour, minute ->
+                clock = hour * 60 + minute
+                if (!mealSaid) meal = Meal.at(hour)
+                then()
+            },
+            shown / 60,
+            shown % 60,
+            DateFormat.is24HourFormat(context),
+        ).show()
+    }
+
+    fun pickDay() {
+        val today = LocalDate.now()
+        DatePickerDialog(
+            context,
+            { _, year, month, date ->
+                val picked = LocalDate.of(year, month + 1, date)
+                back = (today.toEpochDay() - picked.toEpochDay()).toInt().coerceAtLeast(0)
+                // Another day has no "now" to fall back on, so the clock is
+                // asked straight after rather than silently borrowed from
+                // this moment. The clock as it reads now is filled in first,
+                // so cancelling the picker leaves a time on screen rather
+                // than a "Now" that would quietly log today instead.
+                if (back > 0) {
+                    if (clock == null) clock = LocalTime.now().let { it.hour * 60 + it.minute }
+                    pickClock()
+                }
+            },
+            day.year,
+            day.monthValue - 1,
+            day.dayOfMonth,
+        ).apply {
+            // The window the tab reads is the limit, the same one the food
+            // log pages through: an entry logged further back than that is
+            // written and then cannot be seen anywhere in the app.
+            val zone = ZoneId.systemDefault()
+            datePicker.maxDate = today.atStartOfDay(zone).toInstant().toEpochMilli()
+            datePicker.minDate = today.minusDays((state.days - 1).toLong())
+                .atStartOfDay(zone).toInstant().toEpochMilli()
+        }.show()
+    }
+
     // Null is All. Shared by both lists, so a filter set on one is still
     // set when you step back and try the other -- picking "breakfast" is a
     // statement about what you are logging, not about which list you are in.
@@ -140,7 +213,7 @@ internal fun HealthLogFoodScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     fun fill(food: SavedFood) {
         // A saved food knows its meal, so picking it answers the meal
         // question too rather than leaving the hour's guess standing.
-        food.meal?.let { meal = it }
+        food.meal?.let { meal = it; mealSaid = true }
         name = food.name
         kcal = food.kcal?.let { figure(it) } ?: ""
         protein = food.protein?.let { figure(it) } ?: ""
@@ -222,10 +295,40 @@ internal fun HealthLogFoodScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             return@Column
         }
 
+        SectionHeader("When")
+        SettingsRow(
+            title = "Day",
+            icon = Icons.Outlined.CalendarToday,
+            onClick = ::pickDay,
+            trailing = { Text(dayName(back), style = MaterialTheme.typography.bodyLarge) },
+        )
+        SettingsRow(
+            title = "Time",
+            subtitle = if (clock == null && back == 0) "Now, unless you change it" else null,
+            icon = Icons.Outlined.Schedule,
+            onClick = { pickClock() },
+            trailing = {
+                Text(
+                    clock?.let { clockLabel(context, it) } ?: "Now",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (ahead) MaterialTheme.extras.heart
+                    else MaterialTheme.colorScheme.onSurface,
+                )
+            },
+        )
+        if (ahead) {
+            Text(
+                HealthWriter.NOT_YET,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.extras.heart,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
+
         SectionHeader("Which meal")
         MealPills(
             selected = meal,
-            onPick = { meal = it ?: meal },
+            onPick = { picked -> picked?.let { meal = it; mealSaid = true } },
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
         )
 
@@ -308,7 +411,10 @@ internal fun HealthLogFoodScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             }
         }
 
-        AfterThis(data, typed ?: fromMacros)
+        // About today, so only shown for today. Another day's figure would
+        // need that day's burn, and a card headed "Today" over yesterday's
+        // dinner is a card that is wrong.
+        if (back == 0) AfterThis(data, typed ?: fromMacros)
 
         Button(
             onClick = {
@@ -329,6 +435,7 @@ internal fun HealthLogFoodScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                         carbs = number(carbs),
                         fat = number(fat),
                         meal = meal,
+                        at = at ?: Instant.now(),
                     )
                     saving = false
                     when (result) {
@@ -340,7 +447,7 @@ internal fun HealthLogFoodScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     }
                 }
             },
-            enabled = anything && !saving,
+            enabled = anything && !saving && !ahead,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
         ) { Text(if (saving) "Saving" else "Save to Health Connect") }
 
@@ -474,6 +581,13 @@ private fun StartRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
 ) = SettingsRow(title = title, subtitle = subtitle, icon = icon, onClick = onClick)
+
+/** A minute of the day as this phone writes a time: 24-hour or not. */
+internal fun clockLabel(context: Context, minute: Int): String {
+    val at = LocalDate.now().atTime(minute / 60, minute % 60)
+        .atZone(ZoneId.systemDefault()).toInstant()
+    return DateFormat.getTimeFormat(context).format(Date(at.toEpochMilli()))
+}
 
 /** Which part of logging you are in. */
 private enum class Step { Start, Recent, Saved, Type }

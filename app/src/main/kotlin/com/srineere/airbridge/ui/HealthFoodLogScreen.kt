@@ -1,5 +1,6 @@
 package com.srineere.airbridge.ui
 
+import android.app.TimePickerDialog
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -65,6 +67,8 @@ import com.srineere.airbridge.health.SavedFoods
 import com.srineere.airbridge.ui.theme.extras
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -205,6 +209,39 @@ internal fun HealthFoodLogScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                                 open = null
                             },
                             onDelete = { confirming = entry },
+                            onMove = {
+                                val now = entry.at.atZone(ZoneId.systemDefault())
+                                TimePickerDialog(
+                                    context,
+                                    { _, hour, minute ->
+                                        // The same day, a different clock.
+                                        // Moving a meal to another day is a
+                                        // delete and a new entry, which the
+                                        // log already does in two taps.
+                                        val at = HealthWriter.eatenAt(
+                                            LocalDate.ofEpochDay(entry.day),
+                                            LocalTime.of(hour, minute),
+                                        )
+                                        saying = null
+                                        open = null
+                                        if (at == null) {
+                                            saying = HealthWriter.NOT_YET
+                                        } else {
+                                            // The state's scope, for the reason
+                                            // delete gives below.
+                                            state.write {
+                                                when (val result = HealthWriter.moveFood(context, entry.id, at)) {
+                                                    LogResult.Saved -> state.refresh(context, force = true)
+                                                    is LogResult.Refused -> saying = result.why
+                                                }
+                                            }
+                                        }
+                                    },
+                                    now.hour,
+                                    now.minute,
+                                    DateFormat.is24HourFormat(context),
+                                ).show()
+                            },
                         )
                     }
                 }
@@ -426,6 +463,7 @@ private fun EntryRow(
     onOpen: () -> Unit,
     onSave: () -> Unit,
     onDelete: () -> Unit,
+    onMove: () -> Unit,
 ) {
     val context = LocalContext.current
     val clock = remember(context) { DateFormat.getTimeFormat(context) }
@@ -474,6 +512,19 @@ private fun EntryRow(
                     )
                     Text(if (saved) " Saved" else " Save food")
                 }
+                // Only on our own rows. Health Connect lets an app change
+                // only what it wrote, and unlike delete there is nothing a
+                // refusal would teach that the line below does not already.
+                if (ours) {
+                    TextButton(onClick = onMove) {
+                        Icon(
+                            Icons.Outlined.Schedule,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Text(" Time")
+                    }
+                }
                 Box(Modifier.weight(1f))
                 TextButton(onClick = onDelete) {
                     Icon(
@@ -494,7 +545,7 @@ private fun EntryRow(
             if (!ours) {
                 Text(
                     "Written by " + appLabel(entry.source) +
-                        ". Only the app that wrote an entry can delete it.",
+                        ". Only the app that wrote an entry can change or delete it.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.extras.disabled,
                     modifier = Modifier.padding(top = 2.dp),

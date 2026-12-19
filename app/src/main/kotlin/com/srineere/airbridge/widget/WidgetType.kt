@@ -55,7 +55,6 @@ internal fun typeFaceOf(face: TypeFace, snapshot: WidgetSnapshot, now: Long): Fa
     TypeFace.Steps -> faceFor(TileKind.Steps, snapshot)
     TypeFace.Sleep -> faceFor(TileKind.Sleep, snapshot)
     TypeFace.Battery -> bandFace(BandFace.Battery, snapshot.band, now)
-        .takeIf { snapshot.band.battery != null }
     TypeFace.Relay -> bandFace(BandFace.Relay, snapshot.band, now)
 }
 
@@ -104,7 +103,13 @@ internal fun TypeWidget(
     // nothing behind it says so in the same plain type as everything else.
     val figure = reading?.figure?.takeIf { it.isNotEmpty() } ?: "–"
 
-    val base = GlanceModifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)
+    // The arrow room as well, in a stack: this face has no card to add it.
+    val base = GlanceModifier.fillMaxSize().padding(
+        start = 6.dp,
+        end = 6.dp,
+        top = 4.dp,
+        bottom = 4.dp + LocalArrowRoom.current,
+    )
     Column(
         modifier = if (onClick != null) base.clickable(onClick) else base,
         verticalAlignment = Alignment.CenterVertically,

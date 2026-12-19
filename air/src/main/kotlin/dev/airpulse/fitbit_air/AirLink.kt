@@ -158,6 +158,11 @@ class AirLink(private val appContext: Context) {
      * ring feel like a ring: a fresh session costs about 2.5 s per pulse, a
      * held one about 100 ms. [pulses] of null rings until [stopRing] or
      * [maxMillis].
+     *
+     * [startAtMillis], a wall-clock time, opens the session now and holds the
+     * first pulse until then, so a ring that must land on a moment (a timer
+     * reaching zero) pays for the connection and the handshake beforehand.
+     * [maxMillis] counts from that moment.
      */
     fun ring(
         intensity: Int? = null,
@@ -165,6 +170,7 @@ class AirLink(private val appContext: Context) {
         maxMillis: Long = 45_000L,
         pulses: Int? = null,
         result: AirResult,
+        startAtMillis: Long? = null,
     ) {
         when {
             pulses != null && pulses !in 1..100 ->
@@ -177,7 +183,10 @@ class AirLink(private val appContext: Context) {
                 result.error("INVALID_DURATION", "A ring must last 1-300 seconds.", null)
             else -> withBluetoothPermission(result) {
                 ringStopRequested = false
-                startOperation(result, Operation.Ring(intensity, gapMillis, maxMillis, pulses))
+                val startAt = startAtMillis?.let {
+                    SystemClock.elapsedRealtime() + (it - System.currentTimeMillis()).coerceIn(0L, 120_000L)
+                }
+                startOperation(result, Operation.Ring(intensity, gapMillis, maxMillis, pulses, startAt))
             }
         }
     }
@@ -224,6 +233,21 @@ class AirLink(private val appContext: Context) {
 
     fun readSignalStrength(result: AirResult) = withBluetoothPermission(result) {
         startOperation(result, Operation.ReadSignalStrength)
+    }
+
+    /** Read-only resource probe, for a debug build checking a new firmware. */
+    fun probeResources(result: AirResult) = withBluetoothPermission(result) {
+        startOperation(result, Operation.ProbeReadOnlyResources)
+    }
+
+    /**
+     * Asks the band for every one-byte settings selector, without changing
+     * any. The same query [readIntensity] makes for selector 1, so it is the
+     * band's own read; nothing here writes a value. For a debug build
+     * checking what a new firmware added.
+     */
+    fun probeSettings(result: AirResult) = withBluetoothPermission(result) {
+        startOperation(result, Operation.ProbeSettings)
     }
 
     /**
@@ -443,6 +467,7 @@ class AirLink(private val appContext: Context) {
             Operation.ReadBattery -> "ReadBattery"
             Operation.ReadSignalStrength -> "ReadSignalStrength"
             Operation.ProbeReadOnlyResources -> "ProbeReadOnlyResources"
+            Operation.ProbeSettings -> "ProbeSettings"
             Operation.CaptureSecureEvents -> "CaptureSecureEvents"
             is Operation.SetHapticIntensity -> "SetHapticIntensity"
             Operation.SinglePulse -> "SinglePulse"
@@ -461,8 +486,10 @@ class AirLink(private val appContext: Context) {
         timeout = deadline
         handler.postDelayed(deadline, when {
             operation == Operation.CaptureSecureEvents -> (secureCaptureSeconds + 15) * 1000L
+            operation == Operation.ProbeSettings -> 150_000L
             // A ring holds the session for as long as it pulses, by design.
-            operation is Operation.Ring -> operation.maxMillis + OPERATION_TIMEOUT_MS
+            operation is Operation.Ring -> operation.maxMillis + OPERATION_TIMEOUT_MS +
+                ((operation.startAt ?: 0L) - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             else -> OPERATION_TIMEOUT_MS
         })
         val callback = object : BluetoothGattCallback() {
@@ -801,6 +828,15 @@ class AirLink(private val appContext: Context) {
     private fun nextInfoRead(g: BluetoothGatt) {
         val characteristic = infoReads.pollFirst()
         if (characteristic == null) {
+            // What the band advertises, for comparing one firmware with the
+            // next: the GATT layout and the plain readings, never an address.
+            android.util.Log.d("FitbitAir", "device info " + deviceInfo.filterKeys { it != "services" } +
+                " services " + (deviceInfo["services"] as? List<*>)?.joinToString(" ") { s ->
+                    val m = s as Map<*, *>
+                    "${m["uuid"]}" + (m["characteristics"] as List<*>).joinToString(",", "[", "]") { c ->
+                        val cm = c as Map<*, *>; "${cm["uuid"].toString().substring(4, 8)}/${cm["properties"]}"
+                    }
+                })
             finishSuccess(deviceInfo.toMap())
         } else if (!g.readCharacteristic(characteristic)) {
             deviceInfo["${INFO_CHARACTERISTICS[characteristic.uuid]}Error"] = "Android rejected read"
@@ -1021,6 +1057,7 @@ class AirLink(private val appContext: Context) {
             Operation.ProbeBatteryAccess -> runBatteryAccessProbe(coap)
             Operation.ReadBattery -> runReadBattery(coap)
             Operation.ReadSignalStrength -> finishSessionError(coap, "INTERNAL", "Signal strength does not use DTLS.")
+            Operation.ProbeSettings -> runSettingsSweep(coap)
             Operation.ProbeReadOnlyResources -> disposables.add(AirReadOnlyResources.probe(coap)
                 .subscribe({ finishSessionSuccess(coap, it) }, {
                     finishSessionError(coap, "RESOURCE_PROBE_FAILED", "Read-only resource probe failed.")
@@ -1068,6 +1105,15 @@ class AirLink(private val appContext: Context) {
             .expectSuccess(false).forceNonBlockwise(true).maxResendCount(0).build()
         disposables.add(coap.responseFor(request).timeout(5, TimeUnit.SECONDS)
             .flatMap { response -> response.body.asData().map { bytes ->
+                android.util.Log.d("FitbitAir", "battery reply ${response.responseCode.responseClass}.${response.responseCode.detail} " +
+                    "${bytes.size}B [${AirBatteryDecoder.layout(bytes)}]")
+                // 4.01 since firmware 67.20001.254: every readable resource
+                // is now gated behind an authorization only Google Health
+                // holds. Named apart from a failed read, because retrying
+                // will never help and the screen should say so.
+                if (response.responseCode.responseClass.toInt() == 4 && response.responseCode.detail.toInt() == 1) {
+                    throw BatteryLocked()
+                }
                 if (response.responseCode.responseClass.toInt() != 2) throw IllegalStateException("Air rejected the battery read.")
                 val fields = AirBatteryDecoder.decode(bytes)
                 val level = fields["rawBatteryLevel"]
@@ -1078,9 +1124,13 @@ class AirLink(private val appContext: Context) {
                     fields["rawVoltage"]?.let { put("voltageMillivolts", it) }
                 }
             } }.subscribe({ finishSessionSuccess(coap, it) }, { error ->
-                finishSessionError(coap, "BATTERY_READ_FAILED", error.message ?: "Could not read the battery level.")
+                android.util.Log.w("FitbitAir", "battery read failed: ${error.javaClass.simpleName}: ${error.message}")
+                if (error is BatteryLocked) finishSessionError(coap, "BATTERY_LOCKED", "The band no longer shares its battery level.")
+                else finishSessionError(coap, "BATTERY_READ_FAILED", error.message ?: "Could not read the battery level.")
             }))
     }
+
+    private class BatteryLocked : IllegalStateException("Air answered 4.01 Unauthorized.")
 
     /** Read-only research probe. Never exposes device identifiers or raw body. */
     private fun runBatteryAccessProbe(coap: CoapEndpoint) {
@@ -1106,6 +1156,36 @@ class AirLink(private val appContext: Context) {
     private fun intensityProbe() = OutgoingRequestBuilder("/settings", Method.PUT)
         .expectSuccess(false).forceNonBlockwise(true)
         .body(byteArrayOf(0x0a, 0x01, 0x01)).build()
+
+    private fun runSettingsSweep(coap: CoapEndpoint) {
+        val found = mutableListOf<String>()
+        val counts = sortedMapOf<String, Int>()
+        disposables.add(io.reactivex.Observable.range(1, 255).concatMapSingle { selector ->
+            val request = OutgoingRequestBuilder("/settings", Method.PUT)
+                .expectSuccess(false).forceNonBlockwise(true).maxResendCount(0)
+                .body(byteArrayOf(0x0a, 0x01, selector.toByte())).build()
+            coap.responseFor(request).timeout(3, TimeUnit.SECONDS).flatMap { response ->
+                response.body.asData().map { body ->
+                    val code = "${response.responseCode.responseClass}.${response.responseCode.detail}"
+                    Triple(selector, code, body)
+                }
+            }.onErrorReturn { Triple(selector, "timeout", ByteArray(0)) }
+        }.doOnNext { (selector, code, body) ->
+            counts[code] = (counts[code] ?: 0) + 1
+            // Every non-empty answer is a setting the band admits to. Logged
+            // as it comes, so a sweep cut short still says what it saw.
+            if (body.isNotEmpty()) {
+                val hex = body.joinToString(" ") { "%02x".format(it) }
+                found += "$selector=$hex"
+                android.util.Log.d("FitbitAir", "setting $selector $code [$hex]")
+            }
+        }.ignoreElements().subscribe({
+            android.util.Log.d("FitbitAir", "settings sweep codes $counts")
+            finishSessionSuccess(coap, mapOf("codes" to counts.toString(), "settings" to found))
+        }, { error ->
+            finishSessionError(coap, "SETTINGS_PROBE_FAILED", error.message ?: "Settings sweep failed.")
+        }))
+    }
 
     private fun readIntensity(coap: CoapEndpoint): Single<Int> =
         coap.responseFor(intensityProbe()).timeout(3, TimeUnit.SECONDS).flatMap { response ->
@@ -1232,7 +1312,8 @@ class AirLink(private val appContext: Context) {
      * a lost link ends it, and the wearer's original strength is restored.
      */
     private fun runRing(coap: CoapEndpoint, operation: Operation.Ring) {
-        val until = SystemClock.elapsedRealtime() + operation.maxMillis
+        val begin = maxOf(SystemClock.elapsedRealtime(), operation.startAt ?: 0L)
+        val until = begin + operation.maxMillis
         var sent = 0
         fun ringing() = !ringStopRequested && SystemClock.elapsedRealtime() < until &&
             (operation.pulses == null || sent < operation.pulses)
@@ -1261,7 +1342,15 @@ class AirLink(private val appContext: Context) {
                     else Single.timer(operation.gapMillis, TimeUnit.MILLISECONDS)
                         .flatMap { if (ringing()) pulse() else Single.just(pulses) }
                 }
-            pulse().flatMap { count ->
+            // A ring opened early waits here, session held, until its moment.
+            // In short steps, so a stop during the wait lets the session go
+            // at once rather than at the moment it was waiting for.
+            fun waitForStart(): Single<Unit> = Single.defer {
+                val left = begin - SystemClock.elapsedRealtime()
+                if (left <= 0L || ringStopRequested) Single.just(Unit)
+                else Single.timer(minOf(left, 200L), TimeUnit.MILLISECONDS).flatMap { waitForStart() }
+            }
+            waitForStart().flatMap { pulse() }.flatMap { count ->
                 // The last pulse left `target` behind; put the wearer's own
                 // strength back so the next notification feels as they set it.
                 if (target == original) Single.just(count to true)
@@ -1609,6 +1698,7 @@ class AirLink(private val appContext: Context) {
         data object ReadBattery : Operation
         data object ReadSignalStrength : Operation
         data object ProbeReadOnlyResources : Operation
+        data object ProbeSettings : Operation
         data object CaptureSecureEvents : Operation
         data class SetHapticIntensity(val intensity: Int) : Operation
         data object SinglePulse : Operation
@@ -1620,6 +1710,8 @@ class AirLink(private val appContext: Context) {
             val maxMillis: Long,
             /** Stop after this many pulses; null keeps going until stopped. */
             val pulses: Int?,
+            /** elapsedRealtime of the first pulse, for a ring opened early; null is now. */
+            val startAt: Long? = null,
         ) : Operation
     }
 }

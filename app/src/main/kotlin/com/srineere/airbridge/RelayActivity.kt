@@ -202,6 +202,8 @@ internal fun describeRelayFailure(stage: String, errorCode: String?): String {
  */
 internal val FAILURE_NOTES = mapOf(
     "WORKER_UNAVAILABLE" to "Cuff wasn't connected to the band",
+    // A ring that was still waiting for the band when its call ended.
+    "CANCELLED" to "the call ended before the band was free",
     "SERVICE_STOPPED" to "Cuff stopped before it could send",
     // The band did answer, and the wrist did feel something -- just not
     // all of it. Worth distinguishing from every other line here.

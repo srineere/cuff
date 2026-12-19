@@ -8,6 +8,7 @@ import com.srineere.airbridge.band.BandLink
 import com.srineere.airbridge.band.BandResult
 import com.srineere.airbridge.band.BandSink
 import com.srineere.airbridge.band.Bands
+import com.srineere.airbridge.widget.BandStore
 
 /**
  * The app's way to the band.
@@ -32,6 +33,8 @@ internal object Band {
     private var link: BandLink? = null
     private var busy = false
     private var measuring = false
+    /** [warm] is holding our link open; the idle timer leaves it be. */
+    private var warmHeld = false
     /** The screen waiting on a live reading, so closing can answer it. */
     private var heartSink: BandSink? = null
     private val idle = Runnable { close() }
@@ -68,6 +71,63 @@ internal object Band {
 
     fun readDeviceInfo(context: Context, reply: BandResult) =
         operate(context, reply) { air, r -> air.readDeviceInfo(r) }
+
+    fun probeResources(context: Context, reply: BandResult) =
+        operate(context, reply) { air, r -> air.probeResources(r) }
+
+    fun probeSettings(context: Context, reply: BandResult) =
+        operate(context, reply) { air, r -> air.probeSettings(r) }
+
+    /**
+     * A held ring somebody asked for: the timer at zero, or Find my band.
+     *
+     * Like [buzz] it ignores a pause and quiet hours. Nobody sets a timer to
+     * have quiet hours swallow it, and somebody hunting for the band is not
+     * asleep. A null [pulses] rings until [stopRing] or [maxMillis].
+     */
+    fun ring(context: Context, maxMillis: Long, pulses: Int?, reply: BandResult, startAt: Long? = null) {
+        val intensity = strength(context)
+        operate(context, reply) { air, r ->
+            air.ring(intensity, RelayRingSettings.DEFAULT_GAP_MILLIS.toLong(), maxMillis, pulses, r, startAt)
+        }
+    }
+
+    /**
+     * Keeps the Bluetooth connection up ahead of a ring that has to be on
+     * time: the timer asks a minute before zero. While it is held our own
+     * link is not let go on the idle timer.
+     */
+    fun warm(context: Context, on: Boolean) {
+        CalendarRelayService.active?.takeIf { it.holdsBand }?.let { it.warmLentLink(on); return }
+        if (on == warmHeld) return
+        warmHeld = on
+        if (on) {
+            handler.removeCallbacks(idle)
+            own(context).keepWarm(true)
+        } else {
+            runCatching { link?.keepWarm(false) }
+            if (!busy && link != null) handler.postDelayed(idle, IDLE_MILLIS)
+        }
+    }
+
+    /** One pulse, for the timer's halfway mark. */
+    fun tap(context: Context, reply: BandResult) {
+        val intensity = strength(context)
+        operate(context, reply) { air, r -> air.tap(intensity, r) }
+    }
+
+    /**
+     * Ends a ring [ring] started. Through the relay when it lent the link;
+     * a call's ring is the relay's own, and it leaves that one alone.
+     */
+    fun stopRing() {
+        CalendarRelayService.active?.takeIf { it.holdsBand }?.let { it.stopLentRing(); return }
+        runCatching { link?.stopRing() }
+    }
+
+    /** The default vibration's strength, unless that default is silence. */
+    private fun strength(context: Context): Int? =
+        RelayRuleStore.read(context).defaultPreset.takeUnless { it.silent }?.intensity
 
     /**
      * One buzz in the shape a notification would get, so that trying it tells
@@ -180,6 +240,7 @@ internal object Band {
         heartSink = null
         measuring = false
         busy = false
+        warmHeld = false
         link?.let { runCatching { it.close() }.onFailure { e -> Log.w(TAG, "closing band link", e) } }
         link = null
         dropped.forEach { it.reply.error("CLOSED", "The link to the band was closed.", null) }
@@ -199,6 +260,9 @@ internal object Band {
         attempt: Int = 0,
         operation: (BandLink, BandResult) -> Unit,
     ) {
+        // Any answer from the band is the band seen, which is what Find my
+        // band shows once it is out of reach. Wrapped once, not per retry.
+        val answer = if (attempt > 0) reply else seen(context, reply)
         // Only while it is holding the band, again: otherwise a battery read
         // during the relay's start window retried three times over four and a
         // half seconds and then said "the relay is delivering a notification"
@@ -209,31 +273,40 @@ internal object Band {
             // read. Waiting a moment is a better answer than handing that
             // race to the person holding the phone.
             return relay.readDeviceStatus(object : BandResult {
-                override fun success(result: Any?) = reply.success(result)
+                override fun success(result: Any?) = answer.success(result)
                 override fun error(code: String, message: String?, details: Any?) {
                     if (code == "BUSY" && attempt < RETRIES) {
                         handler.postDelayed(
-                            { operate(context, reply, attempt + 1, operation) },
+                            { operate(context, answer, attempt + 1, operation) },
                             RETRY_MILLIS,
                         )
-                    } else reply.error(code, message, details)
+                    } else answer.error(code, message, details)
                 }
             }, operation)
         }
 
         handler.removeCallbacks(idle)
         val air = own(context)
-        val work = Work(reply) { held ->
+        val work = Work(answer) { held ->
             operation(held, object : BandResult {
-                override fun success(result: Any?) { done(); reply.success(result) }
+                override fun success(result: Any?) { done(); answer.success(result) }
                 override fun error(code: String, message: String?, details: Any?) {
-                    done(); reply.error(code, message, details)
+                    done(); answer.error(code, message, details)
                 }
             })
         }
         if (busy) { queue.addLast(work); return }
         busy = true
         work.run(air)
+    }
+
+    private fun seen(context: Context, reply: BandResult) = object : BandResult {
+        override fun success(result: Any?) {
+            BandStore.rememberSeen(context)
+            reply.success(result)
+        }
+        override fun error(code: String, message: String?, details: Any?) =
+            reply.error(code, message, details)
     }
 
     private fun done() {
@@ -250,8 +323,8 @@ internal object Band {
         queue.removeFirstOrNull()?.let { it.run(air); return }
         busy = false
         // Holding the link open costs the band, and would be in the way of a
-        // relay started a moment from now.
-        handler.postDelayed(idle, IDLE_MILLIS)
+        // relay started a moment from now. Unless the timer asked for it.
+        if (!warmHeld) handler.postDelayed(idle, IDLE_MILLIS)
     }
 
     /** Recorded like any other buzz, so Recent reads the same either way. */

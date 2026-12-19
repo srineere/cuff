@@ -91,6 +91,12 @@
              identity. -->
         <receiver android:name=".StepCheckReceiver"
             android:exported="false" />
+        <!-- The timer's alarms and its notification's buttons. -->
+        <receiver android:name=".TimerReceiver"
+            android:exported="false" />
+        <!-- Keeps a running timer on time; see BandTimer.kt. -->
+        <service android:name=".TimerService"
+            android:exported="false" android:foregroundServiceType="connectedDevice" />
         <service android:name=".CalendarNotificationListener"
             android:exported="true"
             android:label="@string/app_name"

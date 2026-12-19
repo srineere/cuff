@@ -45,7 +45,7 @@ enum class RingFace(
 ) {
     Arcs(
         "Three rings",
-        "Steps, sleep and burn, as arcs that close",
+        "Steps, activity and sleep, as arcs that close",
         setOf(WidgetSize.Square, WidgetSize.Wide, WidgetSize.Tall),
     ),
     Summary(
@@ -123,8 +123,14 @@ data class Ring(
 internal fun ringsOf(health: HealthData, goals: Goals): List<Ring> {
     val rings = mutableListOf<Ring>()
 
-    if (goals.steps > 0) {
-        val steps = health.stepsToday
+    // Absent until today has been counted, not a ring at zero. A snapshot
+    // kept from yesterday and restored after midnight has no step count --
+    // `withoutToday` drops it on purpose -- and `HealthData.stepsToday`
+    // reads that as 0, which drew an empty ring and "0 of 8,000" on a home
+    // screen at seven in the morning. Three dials already asked this.
+    val counted = health.snapshot.stepsToday
+    if (goals.steps > 0 && counted != null) {
+        val steps = counted
         rings += Ring(
             label = "Steps",
             fraction = health.stepProgress(goals.steps),
@@ -148,7 +154,7 @@ internal fun ringsOf(health: HealthData, goals: Goals): List<Ring> {
             colour = TileColour.Activity,
             figure = "$active",
             of = "of ${goals.activeMinutes} min",
-            note = "this week",
+            note = "7 days",
         )
     }
 
@@ -168,17 +174,28 @@ internal fun ringsOf(health: HealthData, goals: Goals): List<Ring> {
     return rings
 }
 
-/** Minutes of logged exercise since the week began. */
-internal fun activeMinutesThisWeek(health: HealthData): Long? {
+/**
+ * Minutes of logged exercise over the last seven days, today included.
+ *
+ * Seven days rather than since Monday, because that is the window the
+ * Activity screen totals and the goal is "a week" in both places. Counted
+ * from Monday, the ring emptied itself every Monday morning while the
+ * screen behind it still showed the weekend's runs -- the same goal, two
+ * answers, and the ring's was the one that looked broken. Sessions are
+ * placed by the local day they started on, as the screen places them.
+ */
+internal fun activeMinutesThisWeek(
+    health: HealthData,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    today: java.time.LocalDate = java.time.LocalDate.now(zone),
+): Long? {
     val sessions = health.snapshot.sessions
     if (sessions.isEmpty()) return null
-    val zone = java.time.ZoneId.systemDefault()
-    val monday = java.time.LocalDate.now(zone)
-        .with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
-        .atStartOfDay(zone).toInstant()
+    val from = today.minusDays(6).toEpochDay()
+    val until = today.toEpochDay()
     return sessions
-        .filter { !it.start.isBefore(monday) }
-        .sumOf { java.time.Duration.between(it.start, it.end).toMinutes() }
+        .filter { it.start.atZone(zone).toLocalDate().toEpochDay() in from..until }
+        .sumOf { java.time.Duration.between(it.start, it.end).toMinutes().coerceAtLeast(0) }
 }
 
 /**
@@ -446,7 +463,11 @@ private fun ArcsFace(
 private fun RingRow(ring: Ring, size: WidgetSize, colours: WidgetColours, first: Boolean) {
     val tint = colours.tile(ring.colour)
     Column {
-        if (!first) Gap(if (size == WidgetSize.Tall) 12.dp else 8.dp)
+        // The gap on a 4 x 2 was eight, and three rows of caption and figure
+        // with two eights between them came to more than the 128dp a 150dp
+        // cell leaves inside its padding -- so the last ring, Sleep, was
+        // clipped off the bottom on any launcher whose cell ran short.
+        if (!first) Gap(if (size == WidgetSize.Tall) 12.dp else 4.dp)
         Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = GlanceModifier.defaultWeight()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

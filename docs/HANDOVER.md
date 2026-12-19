@@ -698,6 +698,58 @@ adb logcat -s AirBridge
 
 ## Traps that have already cost time
 
+- **The timer and Find my band share one held ring.** `Band.ring` goes
+  through the relay's link when it holds one (`readDeviceStatus`), so it
+  occupies the relay's queue for as long as it rings: alerts arriving then
+  wait. `Band.stopRing` asks the relay to stop it (`stopLentRing`), which
+  does nothing while a call is ringing, so a call's ring is never cut by the
+  timer. Find alternates 3-pulse bursts with signal reads because a read
+  queued behind a held ring waits for the ring to end. The timer's end is an
+  alarm (`TimerReceiver`, request codes 20 and 21); it is exact only with
+  Alarms & reminders or the battery exemption, otherwise Doze can make it
+  minutes late. `BandTimer` must not create a Handler at load: unit tests
+  load it to test `figure` (its Handler is `by lazy`).
+  The timer warms up because a cold ring took ~5 s to reach the wrist. A
+  WARM alarm (code 22) at 1 min before zero, or halfway, holds the BLE
+  connection (`Band.warm` -> `AirLink.keepLinkWarm`, and Band's idle close
+  waits). A PRIME alarm (code 23) 6 s before zero starts the ring with
+  `startAt` = zero: `AirLink.runRing` opens the session, then holds the first
+  pulse until that moment. Pausing, +1 min or cancelling releases a primed ring
+  (`arm` -> `Band.stopRing`). If the primed ring fails before zero, the end
+  rings from cold.
+  None of that is on time if the alarms are late, and without the exact-alarm
+  right they were (end 35 s late on a 1 min timer). So `TimerService`, a
+  connected-device foreground service behind the timer notification, holds a
+  partial wake lock while a timer runs or rings and calls `BandTimer.tick`
+  every 500 ms. `tick` fires halfway, warm, prime and end; every one of those
+  is guarded so the backup alarms cannot fire it twice. `arm` and `finishRing`
+  call `TimerService.sync`, which starts or stops it.
+
+- **Firmware 67.20001.254 locked every read.** Measured on 2026-12-19, after
+  the band updated from 67.20001.253.2. Every GET Cuff knows answers 4.01
+  Unauthorized with an empty body: `/md/606` (battery), `liveactivity`,
+  `/alarms` and `/sync/status`. `/.well-known/core` is 4.04 and a GET on
+  `/settings` is 4.05. The `/settings` write that makes the band buzz still
+  works, and so do the RSSI and GATT device-information reads. The band has
+  no standard Battery Service (0x180F), so there is no other route to the
+  charge. A refused battery read now reports `BATTERY_LOCKED`, and the Device
+  screen reads the signal anyway. Before this, Cuff only asked for the signal
+  after the battery read succeeded, so one refusal hid both. Debug builds can
+  repeat the measurement with
+  `adb shell am broadcast -n com.srineere.cuff.dev/com.srineere.airbridge.BandProbeReceiver`
+  and `adb logcat -s AirProbe`. Add `--es what settings` to sweep every
+  one-byte `/settings` selector using the read query (`0a 01 <n>`), which
+  changes nothing. On 254.14 it found the same two settings as 253.2:
+  selector 1 (buzz strength, `0a 04 0a 02 08 03`) and selector 2 (`0a 04 12
+  02 08 00`, the one that did nothing when toggled). The other 253 answer
+  4.00, so the update added no settings.
+  Since then the battery is a word, **Low** or **Good**
+  (`BandFacts.chargeWord`). Low means Google Health has posted its
+  low-battery warning: package `com.fitbit.FitbitMobile`, channel
+  `2300_lowBattery` (`isBandLowBattery`). The listener records it, and only
+  Google Health cancelling the warning itself clears it
+  (`REASON_APP_CANCEL`), because a swipe isn't a charge. Unverified: the
+  warning's wording, and whether charging really withdraws it.
 - **`AudioManager.getMode()` never reaches `MODE_RINGTONE` on a silent
   phone.** Telecom takes ringing audio focus in order to play a ringtone; with
   nothing to play it never asks, and the mode sits at `MODE_NORMAL` for the
@@ -709,6 +761,27 @@ adb logcat -s AirBridge
   only when `ringerAudible()` says it is worth consulting, and a second
   witness, the missed-call channel, ends a ring that nothing else would.
   Anything else that reads the audio mode has the same hole.
+- **A declined call posts no missed call.** The fix above left the silenced
+  case waiting on two witnesses: going into a call, or the missed-call
+  notification. Declining a call produces neither, so a declined call on a
+  phone set to vibrate buzzed for the ring's whole maximum. The owner worked
+  around it by setting calls to two pulses. Now, a ringing notification that
+  goes away while the ring watch can't decide gets a second look 1.5 s later
+  (`RelayRingWatch.afterRemoval`). If the ringing app has no call
+  notification up any more, the ring stops as `declined`. If it has one under
+  another key (the locked-phone swap), the ring follows that key.
+- **A call comes back as messages.** When a WhatsApp call ends, WhatsApp
+  writes it into the chat and posts a missed-call notice. Each of those
+  arrived as a fresh message and buzzed once, right after the ring. For 20 s
+  after a ring, anything from the app that rang is now dropped as
+  `call_echo`. For 2 min, anything with call metadata from that app is
+  dropped too (category `call` or `missed_call`, or a settled-call channel).
+  No message text is read, which is why the first window can't tell a
+  genuine message apart from the call's echo.
+- **A ring waits for nobody, and a queued ring can be stale.** Rings join the
+  band queue at the front (`onBand(first = true)`). A ring still queued when
+  its call ends is dropped when its turn comes (`CANCELLED`), instead of
+  starting a full ring for a call that is already over.
 - **Notification access is a *restricted setting* for a sideloaded app.**
   From Android 13 the switch is greyed out for any app installed from a file,
   which is every copy of this one, and tapping it says "Restricted setting"
@@ -1247,9 +1320,30 @@ The store is separated by unit and record characters rather than commas or
 pipes: a food is named by a person, and "Rice, dal and curd" is an ordinary
 name. Any printable delimiter is eventually inside one.
 
+**When it was eaten is the person's to say.** The form has a Day and a Time
+row above the meal. Left alone, the time is "now" read at the moment Save is
+pressed, not when the screen opened. A day can go back as far as the window
+the tab reads (`HealthState.days`), because an entry logged further back would
+be written and then not shown anywhere. Picking another day opens the time
+picker straight after. The future is refused, to the minute, by
+`HealthWriter.eatenAt`, because an entry for tonight written at noon would sit
+in today's total all afternoon. Until a meal is picked by hand, moving the
+clock moves the meal guess with it. "Today after this" is shown only for
+today, since it would need that day's burn.
+
+An entry already logged can have its **time** changed from its row
+(`HealthWriter.moveFood`). This is an `updateRecords` on the same id, not a
+delete and a save, so anything that has already read the record sees one meal
+move rather than one meal vanish and another appear. The record is read back
+and rebuilt through the same `record()` the save uses, and its meal is kept.
+Only Cuff's own rows offer it, because Health Connect lets an app update only
+what it wrote. It moves the clock within the same day. Moving to another day
+is a delete and a new entry.
+
 ## The one write
 
-`HealthWriter.logFood` is the only thing this app writes, and it took the app
+`HealthWriter.logFood` is the only thing this app writes (`moveFood` and
+`deleteFood` only change what it wrote), and it took the app
 down the first time anybody pressed Save. `NutritionRecord` validates its own
 times in its constructor and requires start strictly before end; the record
 was built as an instant, start and end the same, on the reasoning that a thing

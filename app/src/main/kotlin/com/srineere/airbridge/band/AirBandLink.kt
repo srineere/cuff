@@ -30,6 +30,10 @@ internal class AirBandLink(context: Context) : BandLink {
 
     override fun readDeviceInfo(result: BandResult) = air.readDeviceInfo(result.toAir())
 
+    override fun probeResources(result: BandResult) = air.probeResources(result.toAir())
+
+    override fun probeSettings(result: BandResult) = air.probeSettings(result.toAir())
+
     override fun tap(intensity: Int?, result: BandResult) = air.tap(intensity, result.toAir())
 
     override fun ring(
@@ -38,7 +42,13 @@ internal class AirBandLink(context: Context) : BandLink {
         maxMillis: Long,
         pulses: Int?,
         result: BandResult,
-    ) = air.ring(intensity, gapMillis, maxMillis, pulses, result.toAir())
+        startAt: Long?,
+    ) = air.ring(intensity, gapMillis, maxMillis, pulses, result.toAir(), startAt)
+
+    override fun keepWarm(enabled: Boolean) = air.keepLinkWarm(enabled, object : AirResult {
+        override fun success(result: Any?) = Unit
+        override fun error(code: String, message: String?, details: Any?) = Unit
+    })
 
     override fun stopRing() = air.stopRing()
 

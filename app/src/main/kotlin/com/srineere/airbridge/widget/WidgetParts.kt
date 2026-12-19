@@ -1,6 +1,7 @@
 package com.srineere.airbridge.widget
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,6 +29,29 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.srineere.airbridge.R
+
+/**
+ * Room a card keeps clear along its bottom edge for the stack's arrows.
+ *
+ * Zero everywhere except inside a stack. The two page arrows sit in the
+ * stack's bottom corners, over whatever card is showing, and every face was
+ * laid out as though it had the whole cell -- so a figure, a chart's last
+ * bars or a summary's last row sat underneath them. Rather than moving the
+ * arrows, a card in a stack lays itself out in the space above them: the
+ * card's own background still fills the cell, so the arrows rest on the
+ * card's colour instead of on top of a reading.
+ *
+ * [WidgetCard] adds it to its bottom padding, [innerHeight] takes it off
+ * what a face measures, and the card-less type faces pad by it themselves.
+ */
+internal val LocalArrowRoom = staticCompositionLocalOf { 0.dp }
+
+/**
+ * How much that is. The arrows are 48dp targets with a 30dp glyph centred
+ * in them, so the glyph reaches 39dp up from the bottom; a card's own 11dp
+ * padding plus this clears it with a couple to spare.
+ */
+internal val STACK_ARROW_ROOM = 30.dp
 
 /**
  * The card every widget sits in.
@@ -62,7 +86,12 @@ internal fun WidgetCard(
             contentScale = ContentScale.FillBounds,
             colorFilter = ColorFilter.tint(colours.background),
         )
-        .padding(horizontal = horizontal, vertical = vertical)
+        .padding(
+            start = horizontal,
+            end = horizontal,
+            top = vertical,
+            bottom = vertical + LocalArrowRoom.current,
+        )
     val column = @Composable {
         Column(
             modifier = if (onClick != null && border == null) card.clickable(onClick) else card,
@@ -164,7 +193,8 @@ internal fun ColumnScope.Grow() = Spacer(GlanceModifier.defaultWeight())
  */
 @Composable
 internal fun innerHeight(padding: Dp): Dp =
-    (LocalSize.current.height.value - padding.value * 2).coerceAtLeast(1f).dp
+    (LocalSize.current.height.value - padding.value * 2 - LocalArrowRoom.current.value)
+        .coerceAtLeast(1f).dp
 
 @Composable
 internal fun innerWidth(padding: Dp): Dp =

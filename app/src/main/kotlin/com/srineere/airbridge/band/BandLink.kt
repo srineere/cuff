@@ -43,6 +43,12 @@ internal interface BandLink {
 
     fun readDeviceInfo(result: BandResult)
 
+    /** Read-only resource probe; debug builds only call it. */
+    fun probeResources(result: BandResult) = result.error("UNSUPPORTED", "This band has no resource probe.", null)
+
+    /** Read-only settings sweep; debug builds only call it. */
+    fun probeSettings(result: BandResult) = result.error("UNSUPPORTED", "This band has no settings probe.", null)
+
     /** One pulse. [intensity] is the band's own scale, or null for its default. */
     fun tap(intensity: Int?, result: BandResult)
 
@@ -58,9 +64,14 @@ internal interface BandLink {
         maxMillis: Long,
         pulses: Int?,
         result: BandResult,
+        /** Wall-clock time of the first pulse, opening the session early; null is now. */
+        startAt: Long? = null,
     )
 
     fun stopRing()
+
+    /** Holds the Bluetooth connection open so the next command skips connecting. */
+    fun keepWarm(enabled: Boolean) {}
 
     /** A live reading for as long as the caller wants one. Costs the session. */
     fun readHeartRate(sink: BandSink)

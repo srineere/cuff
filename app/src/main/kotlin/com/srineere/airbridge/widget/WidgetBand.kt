@@ -68,11 +68,21 @@ private fun stateWord(state: BandState, band: BandFacts): String = when (state) 
 // --------------------------------------------------------------- the faces
 
 /**
- * The state, the charge and the last buzz, in that order.
+ * Who buzzed last, first; the state and the battery small above it.
  *
- * Three children, not eleven: a Glance container keeps ten and drops the
- * rest in silence, so the card above the rule and the footer under it are
- * each one Column rather than a run of siblings.
+ * The last buzz is what this card is looked at for, so it is the figure.
+ * The battery became a word (Low or Good, from Google Health's warning)
+ * once firmware 67.20001.254 stopped sharing a percentage, and a word does
+ * not need a figure's room: it sits at the end of the state line.
+ *
+ * Sized for 4 x 2 inside a stack, the tightest place this face goes: about
+ * 92dp of height once the stack's arrow room is taken. One small line, a
+ * caption, a name and a line under it come to about 86. The 4 x 2 used to
+ * spend its height on a battery figure and push the last buzz off the
+ * bottom.
+ *
+ * Few direct children, because a Glance container keeps ten and drops the
+ * rest in silence.
  */
 @Composable
 private fun Everything(
@@ -85,94 +95,69 @@ private fun Everything(
     val tall = size == WidgetSize.Tall
     val padding = 14.dp
     val state = band.state(now)
-    val stale = band.batteryStale(now)
+    val small = if (tall) WidgetText.Body else WidgetText.Label
     WidgetCard(colours, onClick, padding) {
-        Column {
-            // The state leads, in its own colour, with the quiet window
-            // after it: what the band is doing, and what will change it.
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Dot(stateColour(state, colours), size = 8.dp)
-                Spacer(GlanceModifier.width(7.dp))
-                Kicker(
-                    stateWord(state, band),
-                    stateColour(state, colours),
-                    size = if (tall) WidgetText.Body else WidgetText.Label,
-                    caps = false,
-                )
-                if (band.quietEnabled) {
-                    Sub(
-                        " · quiet from " + clock(band.quietStartMinute),
-                        colours.faint,
-                        size = if (tall) WidgetText.Body else WidgetText.Label,
-                    )
-                }
+        // The state on the left, the battery on the right: both are status,
+        // both are small.
+        Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Dot(stateColour(state, colours), size = 8.dp)
+            Spacer(GlanceModifier.width(7.dp))
+            Kicker(stateWord(state, band), stateColour(state, colours), size = small, caps = false)
+            if (band.quietEnabled && state != BandState.Quiet) {
+                Sub(" · quiet from " + clock(band.quietStartMinute), colours.faint, size = small)
             }
-            Gap(if (tall) 16.dp else 12.dp)
-            Row(verticalAlignment = Alignment.Bottom) {
-                Figure(
-                    band.battery?.let { "$it%" } ?: "–",
-                    if (tall) WidgetText.FigureMax else WidgetText.FigureXL,
-                    if (stale) colours.faint else colours.onBackground,
-                    weight = FontWeight.Bold,
-                )
-                Spacer(GlanceModifier.width(9.dp))
-                // The band's name, and nothing about a connection: the app
-                // knows when it last read the Air, not whether it is
-                // reachable now, and the line under this says which.
-                Sub("Air", colours.muted, size = WidgetText.Body)
-            }
-            Gap(9.dp)
-            Meter(
-                progress = (band.battery ?: 0) / 100f,
-                width = innerWidth(padding),
-                colour = if (stale) colours.faint else colours.accent,
-                track = colours.track,
-                height = if (tall) 6.dp else 5.dp,
-            )
-            Gap(7.dp)
-            Sub(
-                if (band.batteryAt == 0L) "Not read yet" else "Checked " + ago(band.batteryAt, now),
-                colours.faint,
-                size = WidgetText.Label,
+            Spacer(GlanceModifier.defaultWeight())
+            Sub("Battery ", colours.faint, size = small)
+            Kicker(
+                band.chargeWord(),
+                if (band.batteryLow) colours.tile(TileColour.Heart) else colours.muted,
+                size = small,
+                caps = false,
             )
         }
-        Grow()
+        Gap(if (tall) 18.dp else 10.dp)
         Column {
-            Rule(colours)
-            Gap(9.dp)
-            Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Kicker("Last buzz", colours.faint, size = WidgetText.Caption)
-                Spacer(GlanceModifier.defaultWeight())
-                if (band.lastBuzzAt == 0L) {
-                    // "nothing today" was wrong: the reading behind it is
-                    // the newest verified buzz there has ever been.
-                    Sub("nothing yet", colours.faint, size = WidgetText.Label)
-                } else {
-                    // Who, in the card's own ink, and what it was beside it
-                    // in the muted one. The name is always there now:
-                    // [buzzWho] falls through a caller to the app that
-                    // carried the alert and then to the app's own word for
-                    // its own buzzes, so this card no longer answers "who
-                    // buzzed" with "Message".
-                    band.lastBuzzWho?.let {
-                        Sub(it, colours.onBackground, size = WidgetText.Body)
-                        Spacer(GlanceModifier.width(7.dp))
-                    }
-                    Sub(
-                        // A goal crossed is neither a call nor a message,
-                        // and the name beside it has already said what it
-                        // was, so the kind word goes rather than being
-                        // wrong. For anything relayed it stays: how an
-                        // alert arrived is the half this app knows.
-                        listOfNotNull(
-                            if (band.lastBuzzWasOwn) null
-                            else if (band.lastBuzzWasCall) "Call" else "Message",
-                            ago(band.lastBuzzAt, now),
-                        ).joinToString(" · "),
-                        colours.muted,
-                        size = WidgetText.Label,
-                    )
-                }
+            Kicker("Last buzz", colours.faint, size = if (tall) WidgetText.Label else WidgetText.Caption)
+            Gap(2.dp)
+            if (band.lastBuzzAt == 0L) {
+                // The newest verified buzz there has ever been, so not
+                // "nothing today".
+                Figure("Nothing yet", if (tall) WidgetText.FigureXL else WidgetText.FigureL, colours.muted)
+            } else {
+                // The name is always there: [buzzWho] falls through a caller
+                // to the app that carried the alert, then to the app's own
+                // word for its own buzzes.
+                Figure(
+                    band.lastBuzzWho ?: "Buzz",
+                    if (tall) WidgetText.FigureXL else WidgetText.FigureL,
+                    colours.onBackground,
+                    weight = FontWeight.Bold,
+                )
+                Sub(
+                    // A goal crossed is neither a call nor a message, and the
+                    // name has said what it was, so the kind word goes.
+                    listOfNotNull(
+                        if (band.lastBuzzWasOwn) null
+                        else if (band.lastBuzzWasCall) "Call" else "Message",
+                        ago(band.lastBuzzAt, now),
+                    ).joinToString(" · "),
+                    colours.muted,
+                    size = small,
+                )
+            }
+        }
+        // Room for the battery's provenance only where there is room.
+        if (tall) {
+            Grow()
+            Column {
+                Rule(colours)
+                Gap(9.dp)
+                Sub(
+                    "${band.buzzesToday} buzz${if (band.buzzesToday == 1) "" else "es"} today · battery: " +
+                        band.chargeLine(now).replaceFirstChar { it.lowercase() },
+                    colours.faint,
+                    size = WidgetText.Label,
+                )
             }
         }
     }
@@ -201,24 +186,20 @@ private fun Battery(
     onClick: Action?,
     now: Long,
 ) {
-    if (band.battery == null) {
-        Empty(colours, "Battery", "Open the app once to read the band", onClick)
-        return
-    }
     val padding = 11.dp
     WidgetCard(colours, onClick, padding) {
         when (size) {
             WidgetSize.Strip, WidgetSize.Row -> {
                 Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    BatteryFigure(band, colours, now, size = WidgetText.FigureM)
+                    BatteryFigure(band, colours, size = WidgetText.FigureM)
                     Spacer(GlanceModifier.defaultWeight())
-                    Sub(readAge(band.batteryAt, now), colours.faint, size = WidgetText.Label)
+                    Sub(band.chargeLine(now), colours.faint, size = WidgetText.Label)
                 }
                 Gap(7.dp)
                 Meter(
-                    progress = band.battery / 100f,
+                    progress = band.chargeMeter(),
                     width = innerWidth(padding),
-                    colour = if (band.batteryStale(now)) colours.faint else colours.accent,
+                    colour = colours.accent,
                     track = colours.track,
                     height = 4.dp,
                 )
@@ -226,31 +207,26 @@ private fun Battery(
             else -> {
                 Kicker("Battery", colours.accent)
                 Grow()
-                BatteryFigure(band, colours, now, size = WidgetText.FigureHero)
+                BatteryFigure(band, colours, size = WidgetText.FigureHero)
                 Gap(9.dp)
                 Meter(
-                    progress = band.battery / 100f,
+                    progress = band.chargeMeter(),
                     width = innerWidth(padding),
-                    colour = if (band.batteryStale(now)) colours.faint else colours.accent,
+                    colour = colours.accent,
                     track = colours.track,
                 )
                 Gap(7.dp)
-                Sub("Air · " + readAge(band.batteryAt, now), colours.faint, size = WidgetText.Label)
+                Sub("Air · " + band.chargeLine(now), colours.faint, size = WidgetText.Label)
             }
         }
     }
 }
 
 @Composable
-private fun BatteryFigure(band: BandFacts, colours: WidgetColours, now: Long, size: Int) {
-    val percent = band.battery
-    Figure(
-        if (percent == null) "–" else "$percent%",
-        size,
-        // Older than a day and the figure steps back. It is still the last
-        // true reading, and it is no longer a statement about right now.
-        if (percent == null || band.batteryStale(now)) colours.muted else colours.onBackground,
-    )
+private fun BatteryFigure(band: BandFacts, colours: WidgetColours, size: Int) {
+    // A word, not a percentage: since firmware 67.20001.254 the only charge
+    // signal is Google Health's low-battery warning. See [BandFacts.lowAt].
+    Figure(band.chargeWord(), size, colours.onBackground)
 }
 
 

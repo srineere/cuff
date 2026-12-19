@@ -23,4 +23,4 @@
     android:configure="com.srineere.airbridge.widget.WidgetConfigActivity"
     android:description="@string/widget_wide_description"
     android:previewImage="@drawable/widget_preview"
-    android:initialLayout="@layout/glance_default_loading_layout" />
+    android:initialLayout="@layout/widget_placeholder" />

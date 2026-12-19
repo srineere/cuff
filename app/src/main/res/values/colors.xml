@@ -4,4 +4,12 @@
     <!-- Behind the launcher icon's foreground; not part of the app theme. -->
     <!-- The icon's ground. Dark so the rose gradient has somewhere to sit. -->
     <color name="cuff_background">#2A1416</color>
+    <!-- The placeholder a launcher draws before Cuff has drawn a widget.
+         Neutral rather than the chosen theme, because the launcher inflates
+         it with nothing from the app but resources; but never the
+         launcher's own window colour, which in dark mode is black and was
+         the "widget gone completely black" report. -->
+    <color name="widget_placeholder_card">#FFF1F3F5</color>
+    <color name="widget_placeholder_ink">#FF1B1F23</color>
+    <color name="widget_placeholder_muted">#FF5F666D</color>
 </resources>

@@ -42,5 +42,7 @@
          that is the only case anybody will read it in. -->
     <string name="widget_stack_quiet">Open the app to draw this stack</string>
     <string name="widget_stack_previous">Previous card</string>
+    <string name="widget_placeholder_title">Cuff</string>
+    <string name="widget_placeholder_body">Updating. Unlock or open Cuff if this stays.</string>
     <string name="widget_stack_next">Next card</string>
 </resources>

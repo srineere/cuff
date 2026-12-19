@@ -20,19 +20,18 @@ import com.srineere.airbridge.ui.sampleHealthData
  * thumbnail needs a kicker, a figure and a line, which is exactly this.
  */
 internal fun bandFace(face: BandFace, band: BandFacts, now: Long): Face {
-    val charge = band.battery?.let { "$it%" } ?: "–"
+    val charge = band.chargeWord()
     return when (face) {
         BandFace.Everything -> Face(
-            kicker = "Band",
-            figure = charge,
-            sub = stateWordFor(band, now),
-            meter = band.battery?.div(100f),
+            kicker = "Last buzz",
+            figure = if (band.lastBuzzAt == 0L) "Nothing yet" else band.lastBuzzWho ?: "Buzz",
+            sub = stateWordFor(band, now) + " · battery " + charge.lowercase(),
         )
         BandFace.Battery -> Face(
             kicker = "Battery",
             figure = charge,
-            sub = if (band.batteryAt == 0L) "not checked yet" else "read " + ago(band.batteryAt, now),
-            meter = band.battery?.div(100f),
+            sub = band.chargeLine(now),
+            meter = band.chargeMeter(),
         )
         BandFace.Relay -> Face(
             kicker = "Relay",

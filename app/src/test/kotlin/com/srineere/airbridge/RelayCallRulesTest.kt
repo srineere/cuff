@@ -446,4 +446,60 @@ class RelayCallRulesTest {
         assertFalse(RelayPreset.DOUBLE.callsOnly)
         assertFalse(RelayPreset.MUTE.callsOnly)
     }
+
+    // A declined call on a phone set to vibrate: the ringing notification
+    // goes, the audio mode never moved, and no missed call is posted. Before
+    // this the ring ran to its maximum.
+    @Test fun `a removed ring with no call left up has been declined`() {
+        assertEquals(RelayRingWatch.AfterRemoval.Ended, RelayRingWatch.afterRemoval("ring", emptyList()))
+    }
+
+    // A locked phone swapping its notification for the call screen.
+    @Test fun `a call re-posted under a new key keeps ringing and is followed`() {
+        assertEquals(
+            RelayRingWatch.AfterRemoval.Follow("screen"),
+            RelayRingWatch.afterRemoval("ring", listOf("screen")),
+        )
+        assertEquals(
+            RelayRingWatch.AfterRemoval.Follow("ring"),
+            RelayRingWatch.afterRemoval("ring", listOf("other", "ring")),
+        )
+    }
+
+    // Nothing to ask means nothing changes: the audio mode, the missed call
+    // and the maximum still end the ring as they did before.
+    @Test fun `a listener that cannot be asked decides nothing`() {
+        assertEquals(RelayRingWatch.AfterRemoval.Unknown, RelayRingWatch.afterRemoval("ring", null))
+    }
+
+    // ------------------------------------------- the call coming back as chat
+
+    private val wa = "com.whatsapp"
+    private val stopped = 1_000_000L
+
+    @Test fun `anything from the app that rang, just after the ring, is the call's echo`() {
+        assertTrue(RelayRingWatch.isCallEcho(wa, stopped, wa, stopped + 3_000, callLike = false))
+        assertTrue(RelayRingWatch.isCallEcho(wa, stopped, wa, stopped + 19_999, callLike = false))
+    }
+
+    @Test fun `an ordinary message after the short window buzzes again`() {
+        assertFalse(RelayRingWatch.isCallEcho(wa, stopped, wa, stopped + 20_000, callLike = false))
+    }
+
+    @Test fun `a late missed-call notice is still the echo`() {
+        assertTrue(RelayRingWatch.isCallEcho(wa, stopped, wa, stopped + 90_000, callLike = true))
+        assertFalse(RelayRingWatch.isCallEcho(wa, stopped, wa, stopped + 120_000, callLike = true))
+    }
+
+    @Test fun `another app is never the echo of this call`() {
+        assertFalse(RelayRingWatch.isCallEcho(wa, stopped, "org.telegram.messenger", stopped + 1_000, callLike = true))
+        assertFalse(RelayRingWatch.isCallEcho(null, 0, wa, stopped, callLike = true))
+    }
+
+    @Test fun `call-like metadata is a call or missed-call category or a settled channel`() {
+        assertTrue(RelayRingWatch.callLike("missed_call", null))
+        assertTrue(RelayRingWatch.callLike("call", null))
+        assertTrue(RelayRingWatch.callLike(null, "phone_missed_call"))
+        assertFalse(RelayRingWatch.callLike("msg", "individual_chat_defaults_3"))
+    }
 }

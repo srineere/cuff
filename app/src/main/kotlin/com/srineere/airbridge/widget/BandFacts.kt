@@ -34,6 +34,17 @@ data class BandFacts(
     val battery: Int? = null,
     /** Epoch millis of that reading, or 0 for never. */
     val batteryAt: Long = 0,
+    /**
+     * When Google Health posted its low-battery warning for the band, or 0
+     * while there is none.
+     *
+     * The only battery signal left. Firmware 67.20001.254 refuses Cuff's
+     * battery read, and Google Health offers other apps no way to ask it;
+     * what it does do is post a notification on its "Low battery" channel,
+     * which Cuff's notification access sees. So the charge is a word:
+     * [chargeWord].
+     */
+    val lowAt: Long = 0,
     val relaying: Boolean = false,
     /** Epoch millis, or -1 for paused with no end, or 0 for not paused. */
     val pauseUntil: Long = 0,
@@ -110,6 +121,18 @@ data class BandFacts(
     fun batteryStale(now: Long): Boolean =
         batteryAt == 0L || now - batteryAt > STALE_MILLIS
 
+    val batteryLow: Boolean get() = lowAt != 0L
+
+    /** "Low" while Google Health's warning stands, "Good" otherwise. */
+    fun chargeWord(): String = if (batteryLow) "Low" else "Good"
+
+    /** A meter for a word: nearly empty when low, full when good. */
+    fun chargeMeter(): Float = if (batteryLow) 0.15f else 1f
+
+    /** The line under the word: where it came from, and when. */
+    fun chargeLine(now: Long): String =
+        if (batteryLow) "Google Health warned " + ago(lowAt, now) else "No low-battery warning"
+
     companion object {
         const val PAUSED_INDEFINITELY = -1L
         const val STALE_MILLIS = 24L * 60 * 60 * 1000
@@ -129,6 +152,38 @@ object BandStore {
     private const val PREFS = "calendar_relay"
     private const val KEY_PERCENT = "band_battery"
     private const val KEY_AT = "band_battery_at"
+    private const val KEY_LOW_AT = "band_low_at"
+    private const val KEY_SEEN_AT = "band_seen_at"
+
+    /** The band answered something: a buzz, a reading, a ring. */
+    fun rememberSeen(context: Context, atMillis: Long = System.currentTimeMillis()) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_SEEN_AT, atMillis).apply()
+    }
+
+    /** When the band last answered, or 0 if it never has on this install. */
+    fun seenAt(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_SEEN_AT, 0L)
+
+    /**
+     * Google Health posted its low-battery warning. The first posting's time
+     * is kept: a reposted or updated warning is the same low battery, and
+     * "warned 2 hr ago" should not reset to "just now" every time it does.
+     */
+    fun rememberLow(context: Context, atMillis: Long = System.currentTimeMillis()) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getLong(KEY_LOW_AT, 0L) != 0L) return
+        prefs.edit().putLong(KEY_LOW_AT, atMillis).apply()
+    }
+
+    /** When Google Health's warning was posted, or 0 for none standing. */
+    fun lowAt(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LOW_AT, 0L)
+
+    /** Google Health withdrew its warning itself, which is what charging does. */
+    fun clearLow(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_LOW_AT).apply()
+    }
 
     /** Called when a real read of the Air came back. */
     fun rememberBattery(context: Context, percent: Int, atMillis: Long = System.currentTimeMillis()) {
@@ -158,6 +213,7 @@ object BandStore {
         return BandFacts(
             battery = prefs.getInt(KEY_PERCENT, -1).takeIf { it in 0..100 },
             batteryAt = prefs.getLong(KEY_AT, 0L),
+            lowAt = prefs.getLong(KEY_LOW_AT, 0L),
             relaying = CalendarRelayService.isWanted(context),
             pauseUntil = silence.pauseUntil,
             quietEnabled = silence.quietEnabled,
@@ -199,6 +255,19 @@ object BandStore {
     /** What the tallest face asks for, so nothing resolves more than that. */
     private const val MOST_ROWS = 6
 }
+
+/**
+ * Whether a notification is Google Health's low-battery warning for the band.
+ *
+ * Matched on package and channel id only: the channel was found on the
+ * phone (`2300_lowBattery`, named "Low battery"), and its wording has not
+ * been seen yet, so nothing here depends on the text.
+ */
+internal fun isBandLowBattery(packageName: String?, channelId: String?): Boolean =
+    packageName == GOOGLE_HEALTH && channelId == LOW_BATTERY_CHANNEL
+
+internal const val GOOGLE_HEALTH = "com.fitbit.FitbitMobile"
+internal const val LOW_BATTERY_CHANNEL = "2300_lowBattery"
 
 /** The stage the band acknowledged. Everything else is an attempt. */
 internal const val VERIFIED = "verified"

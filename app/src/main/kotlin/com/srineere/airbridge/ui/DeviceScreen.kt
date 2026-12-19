@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryStd
+import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.BluetoothDisabled
 import androidx.compose.material.icons.outlined.Check
@@ -80,6 +81,7 @@ import com.srineere.airbridge.ui.theme.Accent
 import com.srineere.airbridge.ui.theme.ThemeMode
 import androidx.compose.ui.text.style.TextAlign
 import com.srineere.airbridge.ui.theme.extras
+import com.srineere.airbridge.widget.BandFacts
 import com.srineere.airbridge.widget.BandStore
 import com.srineere.airbridge.widget.WidgetRefresh
 import com.srineere.airbridge.ui.theme.isAvailable
@@ -217,6 +219,14 @@ internal fun DeviceScreen(onOpen: (String) -> Unit) {
             )
         }
 
+        // First, above the widgets: it is the one door here about the band
+        // itself, and the one somebody opens in a hurry.
+        SettingsRow(
+            title = "Find my band",
+            subtitle = "Make it buzz, then follow the signal",
+            icon = Icons.Outlined.MyLocation,
+            onClick = { onOpen("findband") },
+        )
         SettingsRow(
             title = "Home screen widgets",
             // First of the doors, because it is the only one that changes
@@ -405,6 +415,23 @@ private fun BandCard() {
         ))
     }
 
+    fun readSignal(keepMessage: Boolean = false) {
+        Band.readSignal(context, bandResult(
+            onSuccess = { reading ->
+                syncing = false
+                if (!keepMessage) message = null
+                connected = true
+                rssi = (reading as? Map<*, *>)?.get("rssi") as? Int
+                rssiAt = System.currentTimeMillis()
+                // Last in the chain, and at most once ever. The band holds
+                // one session, so this waits its turn behind the two
+                // readings somebody actually came here to see.
+                readName()
+            },
+            onError = { code, detail -> syncing = false; if (!keepMessage) message = reason(code, detail) },
+        ))
+    }
+
     // One at a time: the band holds a single session, so the signal read waits
     // for the battery read rather than racing it.
     fun readings() {
@@ -427,23 +454,21 @@ private fun BandCard() {
                     // nothing used to pass on.
                     WidgetRefresh.poke(context)
                 }
-                Band.readSignal(context, bandResult(
-                    onSuccess = { reading ->
-                        syncing = false
-                        rssi = (reading as? Map<*, *>)?.get("rssi") as? Int
-                        rssiAt = System.currentTimeMillis()
-                        // Last in the chain, and at most once ever. The
-                        // band holds one session, so this waits its turn
-                        // behind the two readings somebody actually came
-                        // here to see.
-                        readName()
-                    },
-                    onError = { code, detail -> syncing = false; message = reason(code, detail) },
-                ))
+                readSignal()
             },
-            onError = { code, detail -> syncing = false; message = reason(code, detail) },
+            // Still on to the signal. The two readings are separate questions
+            // -- the battery is a Fitbit resource behind the secure session,
+            // the signal is plain Bluetooth -- and a firmware update that
+            // broke the first used to hide the second as well.
+            onError = { code, detail ->
+                // Locked is the normal state since firmware 67.20001.254, and
+                // the tile already answers it with Low or Good: say nothing.
+                message = if (code == "BATTERY_LOCKED") null else reason(code, detail)
+                readSignal(keepMessage = message != null)
+            },
         ))
     }
+
 
     fun sync() {
         if (syncing) return
@@ -483,6 +508,9 @@ private fun BandCard() {
     // Both readings say when they were taken, so the card has to keep count
     // of the time passing rather than freeze on the minute it was drawn.
     val now = nowTicking()
+    // Google Health's low-battery warning, re-read as the clock ticks so a
+    // warning that arrives while this screen is open shows up on it.
+    val charge = remember(now / 60_000L) { BandFacts(lowAt = BandStore.lowAt(context)) }
 
     Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp)) {
 
@@ -559,8 +587,10 @@ private fun BandCard() {
             Metric(
                 icon = Icons.Outlined.BatteryStd,
                 label = "Battery",
-                value = battery?.let { "$it%" } ?: "\u2014",
-                detail = if (batteryAt == 0L) "Not checked yet" else "Checked ${since(batteryAt, now)}",
+                // A fresh percentage if the band ever answers again;
+                // otherwise Google Health's word for it. See BandFacts.lowAt.
+                value = battery?.let { "$it%" } ?: charge.chargeWord(),
+                detail = if (battery != null) "Checked ${since(batteryAt, now)}" else charge.chargeLine(now),
                 modifier = Modifier.weight(1f),
             )
             Metric(
@@ -699,6 +729,9 @@ private fun reason(code: String?, detail: String?): String = when (code) {
     "AIR_NOT_FOUND" -> "Pair your Air in Google Health first"
     "SILENT" -> "Your default vibration is silent"
     "CALLS_ONLY" -> "Your default repeats until a call is answered"
+    // Firmware 67.20001.254 locked every readable resource to Google Health.
+    // Nothing Cuff can do about it, and retrying will not change it, so the
+    // line says where the figure still is rather than that something failed.
     // Anything we did not anticipate keeps what it said, rather than being
     // flattened into a sentence about reach that may not be true.
     else -> detail?.takeIf { it.isNotBlank() } ?: "Could not reach the band"

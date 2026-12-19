@@ -20,7 +20,7 @@ class WidgetRingsTest {
 
     private val goals = Goals(steps = 8_000, sleepMinutes = 420, activeMinutes = 150)
 
-    /** A session that began today, so it lands inside this week. */
+    /** A session that began today, so it lands inside the last seven days. */
     private fun session(minutes: Long) = com.srineere.airbridge.health.Session(
         start = Instant.now().minus(Duration.ofMinutes(minutes)),
         end = Instant.now(),
@@ -84,7 +84,7 @@ class WidgetRingsTest {
     @Test
     fun `every ring names its own window`() {
         assertEquals(
-            listOf("today", "this week", "last night"),
+            listOf("today", "7 days", "last night"),
             ringsOf(data(), goals).map { it.note },
         )
     }
@@ -208,5 +208,44 @@ class WidgetRingsTest {
         assertTrue(arcs.fits(WidgetSize.Square))
         assertTrue(!arcs.fits(WidgetSize.Strip))
         assertTrue(!arcs.fits(WidgetSize.Row))
+    }
+
+    // -------------------------------------------------------- the fixes
+
+    @Test
+    fun `steps not yet counted today is no ring, not an empty one`() {
+        // What a snapshot restored after midnight looks like.
+        val rings = ringsOf(data(steps = null), goals)
+        assertEquals(listOf("Active", "Sleep"), rings.map { it.label })
+    }
+
+    private val zone = java.time.ZoneId.of("Europe/London")
+
+    private fun sessionOn(day: java.time.LocalDate, minutes: Long): com.srineere.airbridge.health.Session {
+        val start = day.atTime(9, 0).atZone(zone).toInstant()
+        return com.srineere.airbridge.health.Session(
+            start = start,
+            end = start.plus(Duration.ofMinutes(minutes)),
+            title = null,
+            exerciseType = 0,
+        )
+    }
+
+    private fun withSessions(vararg sessions: com.srineere.airbridge.health.Session) = HealthData(
+        stage = HealthStage.Granted,
+        snapshot = HealthSnapshot(sessions = sessions.toList()),
+    )
+
+    @Test
+    fun `active minutes are the last seven days, as the Activity screen counts them`() {
+        // A Monday, with Saturday's run behind it. Counted from Monday this
+        // was zero; the Activity screen said forty-five.
+        val monday = java.time.LocalDate.of(2026, 12, 14)
+        val health = withSessions(
+            sessionOn(monday.minusDays(2), 45),
+            sessionOn(monday.minusDays(6), 30),
+            sessionOn(monday.minusDays(7), 60),
+        )
+        assertEquals(75L, activeMinutesThisWeek(health, zone, monday))
     }
 }

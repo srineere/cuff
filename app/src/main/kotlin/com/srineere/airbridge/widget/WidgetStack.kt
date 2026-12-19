@@ -12,6 +12,7 @@ import android.util.Log
 import android.util.SizeF
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.DpSize
 import androidx.glance.GlanceModifier
 import androidx.glance.layout.Box
@@ -382,10 +383,14 @@ internal class StackFactory(
                                 .width(size.width)
                                 .height(size.height),
                         ) {
-                            WidgetFace(
-                                design, cell, snapshot, colours, now,
-                                onClick = null, healthOn = healthOn,
-                            )
+                            // Every card leaves the bottom strip to the page
+                            // arrows; see LocalArrowRoom.
+                            CompositionLocalProvider(LocalArrowRoom provides STACK_ARROW_ROOM) {
+                                WidgetFace(
+                                    design, cell, snapshot, colours, now,
+                                    onClick = null, healthOn = healthOn,
+                                )
+                            }
                         }
                     }.remoteViews
                 }

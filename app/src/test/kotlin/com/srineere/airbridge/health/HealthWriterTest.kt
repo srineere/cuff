@@ -1,6 +1,7 @@
 package com.srineere.airbridge.health
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Duration
@@ -9,6 +10,8 @@ import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Mass
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 
 class HealthWriterTest {
@@ -93,5 +96,45 @@ class HealthWriterTest {
         // Small absolute gaps pass whatever the share.
         assertTrue(HealthWriter.agrees(40.0, 60.0))
         assertTrue(!HealthWriter.agrees(500.0, 900.0))
+    }
+
+    // ---------------------------------------------------------- when it was eaten
+
+    private val noon = Instant.parse("2026-11-04T12:00:00Z")
+
+    @Test
+    fun `a picked day and clock are read in the phone's zone`() {
+        val at = HealthWriter.eatenAt(
+            LocalDate.of(2026, 11, 4), LocalTime.of(8, 30), ZoneId.of("Asia/Kolkata"), noon,
+        )
+        assertEquals(Instant.parse("2026-11-04T03:00:00Z"), at)
+    }
+
+    @Test
+    fun `a time that has not happened yet is refused`() {
+        val later = HealthWriter.eatenAt(LocalDate.of(2026, 11, 4), LocalTime.of(20, 0), london, noon)
+        assertNull(later)
+    }
+
+    @Test
+    fun `the minute it is now is allowed, though the seconds have moved on`() {
+        val now = Instant.parse("2026-11-04T12:00:42Z")
+        val at = HealthWriter.eatenAt(LocalDate.of(2026, 11, 4), LocalTime.of(12, 0), london, now)
+        assertEquals(Instant.parse("2026-11-04T12:00:00Z"), at)
+    }
+
+    @Test
+    fun `yesterday evening is in the past whatever the clock says today`() {
+        val at = HealthWriter.eatenAt(LocalDate.of(2026, 11, 3), LocalTime.of(21, 0), london, noon)
+        assertEquals(Instant.parse("2026-11-03T21:00:00Z"), at)
+    }
+
+    @Test
+    fun `a clock skipped by the spring change lands past the gap`() {
+        // 01:30 does not exist in London on 29 March 2026; it is 02:30 BST.
+        val at = HealthWriter.eatenAt(
+            LocalDate.of(2026, 3, 29), LocalTime.of(1, 30), london, noon,
+        )
+        assertEquals(Instant.parse("2026-03-29T01:30:00Z"), at)
     }
 }

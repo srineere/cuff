@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="window_background">#0F1316</color>
+    <!-- Lifted off black on purpose: a dark wallpaper is the usual ground. -->
+    <color name="widget_placeholder_card">#FF20252A</color>
+    <color name="widget_placeholder_ink">#FFE8ECEF</color>
+    <color name="widget_placeholder_muted">#FF9AA3AB</color>
 </resources>

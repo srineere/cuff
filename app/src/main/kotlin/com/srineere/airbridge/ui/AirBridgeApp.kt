@@ -54,6 +54,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.srineere.airbridge.BandTimer
 import com.srineere.airbridge.health.HealthEnabled
 import com.srineere.airbridge.health.MorningMoment
 import com.srineere.airbridge.health.isHealthRoute
@@ -508,6 +509,8 @@ fun AirBridgeApp(openRoute: String? = null, openCount: Int = 0) {
                     HealthTrendScreen(TrendMetric.Skin, onBack = nav::popBackStack)
                 }
                 pushed("widgets") { WidgetsScreen(onBack = nav::popBackStack) }
+                pushed(BandTimer.ROUTE) { TimerScreen(onBack = nav::popBackStack) }
+                pushed("findband") { FindBandScreen(onBack = nav::popBackStack) }
                 pushed("permissions") { PermissionsScreen(onBack = nav::popBackStack) }
                 pushed("about") { AboutScreen(onBack = nav::popBackStack) }
                 pushed(

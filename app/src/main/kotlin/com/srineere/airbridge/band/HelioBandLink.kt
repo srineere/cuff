@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.openstrap.protocol.services.FindDevice
 
@@ -69,7 +70,10 @@ internal class HelioBandLink(
         maxMillis: Long,
         pulses: Int?,
         result: BandResult,
+        startAt: Long?,
     ) = run(result) {
+        // No held session to open early on this band; just keep the moment.
+        startAt?.let { delay((it - System.currentTimeMillis()).coerceIn(0L, 120_000L)) }
         if (pulses == null) {
             // A call. Unbounded until the phone says stop, capped so a
             // missed one does not buzz somebody's wrist all afternoon.

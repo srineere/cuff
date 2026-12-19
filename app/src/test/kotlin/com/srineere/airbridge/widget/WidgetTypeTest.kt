@@ -41,13 +41,15 @@ class WidgetTypeTest {
         val band = bandFace(BandFace.Battery, snapshot.band, now)
         val type = typeFaceOf(TypeFace.Battery, snapshot, now)!!
         assertEquals(band.figure, type.figure)
-        assertEquals("72%", type.figure)
+        // A word since firmware 67.20001.254 locked the band's battery: the
+        // stored 72% is from before, and is no longer drawn.
+        assertEquals("Good", type.figure)
     }
 
     @Test
-    fun `no charge read means no battery face, not a dash dressed as one`() {
-        val never = snapshot.copy(band = BandFacts())
-        assertNull(typeFaceOf(TypeFace.Battery, never, now))
+    fun `google health's warning turns the battery face to low`() {
+        val warned = snapshot.copy(band = snapshot.band.copy(lowAt = now - 60_000L))
+        assertEquals("Low", typeFaceOf(TypeFace.Battery, warned, now)!!.figure)
     }
 
     @Test

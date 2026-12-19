@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the launcher draws for a widget before Cuff has sent it anything:
+     after a reboot, after the launcher restarts, and after ColorOS has
+     frozen the app overnight so that the half-hourly redraw did not run.
+
+     This used to be Glance's glance_default_loading_layout, whose
+     background is the launcher's ?android:colorBackground and whose only
+     content is an indeterminate spinner. In dark mode that is a black card,
+     and on a launcher that does not animate a remote spinner it is nothing
+     else; which is what "the widget goes completely black at night"
+     was. Now it is a card in the app's shape that says what is happening.
+
+     The host inflates this raw, with no adapter, no actions and nothing
+     from this app but resources, so every view here is one RemoteViews
+     allows (no View, no Space), and the colours come from resources with a
+     night variant rather than from code. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_placeholder_background"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/widget_placeholder_title"
+        android:textColor="@color/widget_placeholder_ink"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:maxLines="3"
+        android:ellipsize="end"
+        android:text="@string/widget_placeholder_body"
+        android:textColor="@color/widget_placeholder_muted"
+        android:textSize="11sp" />
+</LinearLayout>

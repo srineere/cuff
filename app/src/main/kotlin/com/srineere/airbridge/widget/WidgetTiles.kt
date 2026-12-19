@@ -237,7 +237,7 @@ internal fun TileWidget(
     }
     val face = faceFor(kind, snapshot)
     if (face == null) {
-        EmptyTile(kind, colour, colours, "Nothing writes this to Health Connect yet", onClick)
+        EmptyTile(kind, colour, colours, emptyReason(kind, snapshot), onClick)
         return
     }
     DrawFace(face, size, colour, colours, onClick, snapshot.showTrends)
@@ -271,6 +271,22 @@ private fun EmptyTile(
         Sub(reason, colours.muted, size = SUB, lines = 3, weight = FontWeight.Medium)
     }
 }
+
+/**
+ * Why a tile has nothing, in the words that are true at this hour.
+ *
+ * Between midnight and the morning there is no "last night" yet -- you are
+ * in it, or the band has not synced it -- and the sleep tiles used to say
+ * nothing writes sleep to Health Connect, every night, on a phone that had
+ * written a month of it. [HealthData.nightPending] is the tab's own answer
+ * to the same question.
+ */
+internal fun emptyReason(kind: TileKind, snapshot: WidgetSnapshot): String = when {
+    kind in NIGHTLY && snapshot.health.nightPending -> "Last night appears once the band syncs it"
+    else -> "Nothing writes this to Health Connect yet"
+}
+
+private val NIGHTLY = setOf(TileKind.Sleep, TileKind.Stages)
 
 private fun notConnected(snapshot: WidgetSnapshot): String = when (snapshot.health.stage) {
     HealthStage.NotConnected -> "Open the app to connect Health Connect"

@@ -155,6 +155,89 @@ internal object RelayRingWatch {
             RelayAlertClassifier.settles(channelId)
 
     /**
+     * What a removed ringing notification means, judged a moment later from
+     * what the ringing app still has posted.
+     *
+     * The removal alone cannot say. Declining a call takes the ringing
+     * notification away, and so does a locked phone swapping it for its
+     * call screen -- the first means stop and the second means keep going.
+     * Until this, the silenced case treated every removal as the swap and
+     * waited for a missed-call notification to end the ring. A declined
+     * call posts none, so declining a call on a phone set to vibrate --
+     * which is exactly the phone somebody wearing a buzzing band has --
+     * buzzed the wrist for the ring's whole maximum.
+     *
+     * What tells them apart is whether the call is still up anywhere. A
+     * swap leaves a call notification from the same app (under a new key,
+     * which the ring then follows); a decline leaves none.
+     *
+     * @param ringingKeys the keys of that app's notifications that still
+     *   [RelayAlertClassifier] as a call, or null when the listener cannot
+     *   be asked -- in which case nothing changes and the old witnesses
+     *   (the audio mode, the missed call, the maximum) still decide.
+     * @return null to stop, or the key the ring should follow from now on.
+     */
+    fun afterRemoval(ringKey: String, ringingKeys: List<String>?): AfterRemoval = when {
+        ringingKeys == null -> AfterRemoval.Unknown
+        ringingKeys.isEmpty() -> AfterRemoval.Ended
+        ringKey in ringingKeys -> AfterRemoval.Follow(ringKey)
+        else -> AfterRemoval.Follow(ringingKeys.first())
+    }
+
+    /**
+     * Whether an alert is the call that just rang, coming back as messages.
+     *
+     * When a WhatsApp call ends, WhatsApp writes the call into the chat
+     * ("Missed voice call", "Voice call") and posts a missed-call notice,
+     * and each of those reached the relay as a new message -- so a call
+     * that had already rung the wrist then buzzed it once more for every
+     * one of them. During the ring they were already absorbed ("ringing");
+     * this carries that on for a short while after it.
+     *
+     * Two windows, because the evidence differs. For [AFTER_RING_MILLIS]
+     * anything from the app that rang is taken to be the call's own echo:
+     * the chat entries look exactly like ordinary messages, and no message
+     * text is read to tell them apart. For [CALL_LIKE_MILLIS], something
+     * that says it is about a call -- a call or missed-call category, or a
+     * settled-call channel -- is still swallowed, since a missed-call
+     * notice can arrive late.
+     *
+     * Only the app that rang. A message from anywhere else is not the call.
+     */
+    fun isCallEcho(
+        rangPackage: String?,
+        ringStoppedAt: Long,
+        packageName: String,
+        now: Long,
+        callLike: Boolean,
+    ): Boolean {
+        if (rangPackage == null || rangPackage != packageName) return false
+        val since = now - ringStoppedAt
+        if (since < 0) return false
+        return since < AFTER_RING_MILLIS || (callLike && since < CALL_LIKE_MILLIS)
+    }
+
+    /** Metadata that says a notification is about a call, not a message. */
+    fun callLike(category: String?, channelId: String?): Boolean =
+        category == Notification.CATEGORY_CALL || category == CATEGORY_MISSED_CALL ||
+            (channelId != null && RelayAlertClassifier.settles(channelId))
+
+    const val AFTER_RING_MILLIS = 20_000L
+    const val CALL_LIKE_MILLIS = 120_000L
+
+    /** `Notification.CATEGORY_MISSED_CALL`, a constant only from API 30. */
+    private const val CATEGORY_MISSED_CALL = "missed_call"
+
+    sealed interface AfterRemoval {
+        /** No call is up any more: declined, or rejected by the caller hanging up. */
+        data object Ended : AfterRemoval
+        /** Still ringing, under this key. */
+        data class Follow(val key: String) : AfterRemoval
+        /** The listener could not be asked. */
+        data object Unknown : AfterRemoval
+    }
+
+    /**
      * Why an in-progress ring should end, or null to keep ringing.
      *
      * [startMode] guards against apps that already hold the audio session

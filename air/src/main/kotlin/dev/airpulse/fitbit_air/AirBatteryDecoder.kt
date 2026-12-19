@@ -49,4 +49,36 @@ internal object AirBatteryDecoder {
         }
         return result
     }
+
+    /**
+     * The reply's shape, for the log: field number, wire type, and the value
+     * only where it is a varint. Lengths for everything else, so a serial
+     * number or a name in the reply never reaches logcat. What a firmware
+     * update changed is visible here without decoding anything by name.
+     */
+    fun layout(bytes: ByteArray): String = runCatching {
+        val parts = mutableListOf<String>()
+        var position = 0
+        fun varint(): Long {
+            var value = 0L
+            for (index in 0..9) {
+                val next = bytes[position++].toInt() and 255
+                value = value or ((next and 127).toLong() shl (index * 7))
+                if (next and 128 == 0) return value
+            }
+            error("varint")
+        }
+        while (position < bytes.size && parts.size < 64) {
+            val tag = varint()
+            val field = tag ushr 3
+            when ((tag and 7).toInt()) {
+                0 -> parts += "$field=${varint()}"
+                1 -> { parts += "$field:f64"; position += 8 }
+                2 -> { val n = varint().toInt(); parts += "$field:len$n"; position += n }
+                5 -> { parts += "$field:f32"; position += 4 }
+                else -> { parts += "$field:wire${tag and 7}?"; break }
+            }
+        }
+        parts.joinToString(" ")
+    }.getOrElse { "undecodable" }
 }

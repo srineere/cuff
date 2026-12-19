@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
+import com.srineere.airbridge.widget.BandStore
 import com.srineere.airbridge.widget.ROUTE_EXTRA
 import com.srineere.airbridge.widget.WidgetRefresh
 import android.app.NotificationManager
@@ -80,7 +81,8 @@ class CalendarRelayService : Service() {
 
     /** One call ringing on the Air. [key] is the notification that started it. */
     private class RingSession(
-        val key: String,
+        /** Moves when a locked phone re-posts the ringing call under a new key. */
+        var key: String,
         val packageName: String,
         val callerId: String?,
         val match: RelayMatch,
@@ -113,6 +115,8 @@ class CalendarRelayService : Service() {
      * start a fresh ring on its next notification update, forever.
      */
     private var lastRingKey: String? = null
+    /** The app that rang last, for [RelayRingWatch.isCallEcho]. */
+    private var lastRingPackage: String? = null
     private var lastRingStoppedAt = 0L
     private var lastRingTimedOut = false
 
@@ -126,11 +130,49 @@ class CalendarRelayService : Service() {
     private val userPresentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (ring != null) Log.i(TAG, "unlocked while ringing; ring continues")
+            // The home screen is about to be looked at, so it should not be
+            // showing a placeholder. Overnight ColorOS can freeze the app
+            // long enough that the half-hourly redraw never runs, and a
+            // launcher that rebuilt its widgets in that time shows their
+            // initial layout until something draws them again. Redrawn from
+            // the kept snapshot, which costs no Health Connect read; at most
+            // once every quarter hour, so unlocking twenty times a morning is
+            // still one redraw.
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastUnlockRedraw >= UNLOCK_REDRAW_MILLIS) {
+                lastUnlockRedraw = now
+                runCatching { com.srineere.airbridge.widget.WidgetRefresh.redraw(this@CalendarRelayService) }
+            }
         }
+    }
+
+    /** When unlocking last redrew the widgets; see [userPresentReceiver]. */
+    private var lastUnlockRedraw = -UNLOCK_REDRAW_MILLIS
+
+    /** The night-mode bits the widgets were last drawn under. */
+    private var drawnNight: Int? = null
+
+    /**
+     * The phone switched between light and dark.
+     *
+     * Text and card colours follow on their own -- they are day/night pairs
+     * the launcher resolves -- but every chart and ring is a bitmap drawn in
+     * whichever mode was current when it was composed. Left alone until the
+     * next half-hourly turn, a dark home screen carried light-mode charts,
+     * pale tracks and all, and the other way round in the morning.
+     */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val night = newConfig.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        if (drawnNight != null && drawnNight != night) {
+            runCatching { com.srineere.airbridge.widget.WidgetRefresh.redraw(this) }
+        }
+        drawnNight = night
     }
 
     override fun onCreate() {
         super.onCreate()
+        drawnNight = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
         // onCreate, not onStartCommand: the five-second startForeground rule
         // means nothing may come before enterForeground() there.
         CrashLog.install(this)
@@ -368,9 +410,12 @@ class CalendarRelayService : Service() {
      * release what it has already taken. Returning silently left the wake
      * lock held and the alert sitting in flight until the watchdog fired.
      */
-    private fun onBand(work: (BandLink) -> Unit): Boolean {
+    private fun onBand(first: Boolean = false, work: (BandLink) -> Unit): Boolean {
         val link = band ?: return false
-        if (bandBusy) { bandQueue.addLast(work); return true }
+        if (bandBusy) {
+            if (first) bandQueue.addFirst(work) else bandQueue.addLast(work)
+            return true
+        }
         bandBusy = true
         work(link)
         return true
@@ -398,7 +443,7 @@ class CalendarRelayService : Service() {
     fun acceptsPackage(packageName: String): Boolean = ready && !stopping && packageName in selectedPackages
 
     internal fun onAlert(packageName: String, key: String, postedAt: Long, ongoing: Boolean, summary: Boolean, messageTimestamp: Long?, conversationIds: Set<String>, kind: RelayAlertKind = RelayAlertKind.MESSAGE,
-                           callerId: String? = null) {
+                           callerId: String? = null, callLike: Boolean = false) {
         if (!ready || stopping) return
         val now = System.currentTimeMillis()
         if (filter?.accept(packageName, key, postedAt, now, ongoing, summary, messageTimestamp, kind) != true) {
@@ -427,6 +472,15 @@ class CalendarRelayService : Service() {
         // in the middle of a ring is indistinguishable from the ring itself.
         Log.i(TAG, "alert pkg=$packageName kind=$kind ongoing=$ongoing preset=${match.preset.id}")
         if (ring != null) { record(nextId(), packageName, postedAt, "ringing"); return }
+        // And for a little while after it: the call coming back as chat
+        // entries and a missed-call notice. See RelayRingWatch.isCallEcho.
+        if (kind == RelayAlertKind.MESSAGE &&
+            RelayRingWatch.isCallEcho(lastRingPackage, lastRingStoppedAt, packageName, now, callLike)
+        ) {
+            Log.i(TAG, "dropped pkg=$packageName as the echo of the call that just rang")
+            record(nextId(), packageName, postedAt, "call_echo")
+            return
+        }
         if (match.preset == RelayPreset.RING) {
             if (rangAlready(key, now)) { record(nextId(), packageName, postedAt, "ring_done"); return }
             startRing(key, packageName, match, callerId, kind)
@@ -480,10 +534,37 @@ class CalendarRelayService : Service() {
             // A locked phone swaps the ringing notification for its full-screen
             // call UI. That is not the call ending, and the ringer says so.
             if (RelayRingWatch.stopOnRemoval(audioMode(), ringerAudible())) stopRing("cleared")
-            else Log.i(TAG, "ringing notification replaced; phone still ringing")
+            else {
+                // But a declined call looks exactly the same here, and posts
+                // no missed call to end the ring later. So look again in a
+                // moment: a swap has put a call back up by then, a decline
+                // has not.
+                Log.i(TAG, "ringing notification removed; checking whether the call is still up")
+                handler.removeCallbacks(removalCheck)
+                handler.postDelayed(removalCheck, REMOVAL_GRACE_MILLIS)
+            }
         }
         // The call is over, so this key may ring again when it next comes in.
         if (key == lastRingKey) { lastRingKey = null; lastRingTimedOut = false }
+    }
+
+    /** The second look [onAlertRemoved] schedules. See [RelayRingWatch.afterRemoval]. */
+    private val removalCheck = Runnable {
+        val session = ring ?: return@Runnable
+        val keys = CalendarNotificationListener.ringingCallKeys(session.packageName)
+        when (val after = RelayRingWatch.afterRemoval(session.key, keys)) {
+            RelayRingWatch.AfterRemoval.Ended -> {
+                Log.i(TAG, "no call notification left after removal; ring declined")
+                stopRing("declined")
+            }
+            is RelayRingWatch.AfterRemoval.Follow -> {
+                if (after.key != session.key) Log.i(TAG, "ring follows the re-posted call notification")
+                // Follow it, so that this notification's own removal is the
+                // one watched from now on.
+                session.key = after.key
+            }
+            RelayRingWatch.AfterRemoval.Unknown -> Unit
+        }
     }
 
     private fun startRing(
@@ -513,7 +594,9 @@ class CalendarRelayService : Service() {
         val session = ring ?: return
         ring = null
         handler.removeCallbacks(ringWatch)
+        handler.removeCallbacks(removalCheck)
         lastRingKey = session.key
+        lastRingPackage = session.packageName
         lastRingStoppedAt = System.currentTimeMillis()
         lastRingTimedOut = reason == "ring_timeout"
         Log.i(TAG, "ring stop reason=$reason after=${System.currentTimeMillis() - session.startedAt}ms")
@@ -599,7 +682,19 @@ class CalendarRelayService : Service() {
             if (ring === session)
                 stopRing(if (result.stage == "verified") "ring_timeout" else "ring_finished")
         }
-        val sent = onBand { link ->
+        // First in line. A call is the one alert that loses its meaning by
+        // waiting: queued behind a message buzz or a battery read, the wrist
+        // started late, sometimes after the phone had stopped ringing.
+        val sent = onBand(first = true) { link ->
+            // The call may have ended while this waited its turn. Starting it
+            // anyway buzzed a declined call for the ring's whole length after
+            // the phone had gone quiet -- stopRing could not stop a ring that
+            // had not begun yet.
+            if (ring !== session) {
+                bandDone()
+                finished(RelayWorkerResult("failed", "CANCELLED"))
+                return@onBand
+            }
             link.ring(
                 intensity = session.match.preset.intensity,
                 gapMillis = session.settings.gapMillis.toLong(),
@@ -1142,6 +1237,22 @@ class CalendarRelayService : Service() {
         end()
     }
 
+    /**
+     * Stops a ring lent out through [readDeviceStatus]: the timer's, or Find
+     * my band's. While a call is ringing the held session is the call's, so
+     * this leaves it be; the lent ring is still queued behind it then, and
+     * runs out on its own bound.
+     */
+    internal fun stopLentRing() {
+        if (ring != null) return
+        runCatching { band?.stopRing() }
+    }
+
+    /** The timer's warm-up, on the relay's own link. */
+    internal fun warmLentLink(on: Boolean) {
+        runCatching { band?.keepWarm(on) }
+    }
+
     internal fun readDeviceStatus(reply: BandResult, operation: (BandLink, BandResult) -> Unit) {
         if (!ready || stopping || pending != 0 || band == null) {
             reply.error("BUSY", "The relay is delivering a notification. Try again shortly.", null)
@@ -1247,6 +1358,7 @@ class CalendarRelayService : Service() {
                        match: RelayMatch? = null, callerId: String? = null,
                        kind: RelayAlertKind = RelayAlertKind.MESSAGE) {
         val now = System.currentTimeMillis()
+        if (stage == "verified") BandStore.rememberSeen(this, now)
         RelayHistory.add(this, RelayActivity(id, sbnPackage, stage, now, maxOf(0, now - postedAt), code,
             match?.preset?.id, callerId, kind == RelayAlertKind.CALL))
         // The band widgets draw their last buzz out of this history, and
@@ -1313,6 +1425,7 @@ class CalendarRelayService : Service() {
         replies.forEach { it(RelayWorkerResult("failed", "SERVICE_STOPPED")) }
         ring = null
         handler.removeCallbacks(ringWatch)
+        handler.removeCallbacks(removalCheck)
         // Guarded like the rest of this method: a receiver that never
         // registered throws here, and taking onDestroy down with it loses
         // every clean-up below.
@@ -1419,6 +1532,14 @@ class CalendarRelayService : Service() {
         private const val TAG = "AirBridge"
         private const val RING_REARM_MILLIS = 15_000L
         private const val RING_WATCH_MILLIS = 1_000L
+        private const val UNLOCK_REDRAW_MILLIS = 15 * 60 * 1000L
+        /**
+         * How long after a ringing notification goes away the relay looks
+         * for a call to still be up. Long enough for a locked phone to post
+         * its call screen's notification, short enough that a declined call
+         * costs a pulse or two rather than the whole ring.
+         */
+        private const val REMOVAL_GRACE_MILLIS = 1_500L
         /** Spacing inside a fixed pattern, close enough to feel like one alert. */
         private const val PATTERN_GAP_MILLIS = 300
         /** Codes we pass through to the log; anything else becomes WORKER_ERROR. */

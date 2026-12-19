@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The placeholder card's own shape: the same corners as widget_card, with
+     its colour from resources, because nothing tints an initialLayout. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="20dp" />
+    <solid android:color="@color/widget_placeholder_card" />
+</shape>

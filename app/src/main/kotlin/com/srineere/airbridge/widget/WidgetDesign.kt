@@ -148,7 +148,7 @@ enum class BandFace(
 ) {
     Everything(
         "The band",
-        "State, charge and who rang last",
+        "Who buzzed last, with state and battery",
         setOf(WidgetSize.Wide, WidgetSize.Tall),
     ),
     Battery(
